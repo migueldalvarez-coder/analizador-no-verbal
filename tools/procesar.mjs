@@ -47,6 +47,7 @@ if (vtt) {
   }
   transcript = outL.join('\n');
 }
+if (!transcript && existsSync(`${work}/transcripcion.txt`)) transcript = readFileSync(`${work}/transcripcion.txt`, 'utf8').trim();
 
 const meta = existsSync(`${work}/meta.txt`) ? readFileSync(`${work}/meta.txt`, 'utf8').trim().split('|') : [];
 const duration = Math.max(audio ? audio.duration : 0, frames.length ? frames[frames.length - 1].t : 0, +meta[2] || 0);

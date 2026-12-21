@@ -32,7 +32,7 @@ jobs:
         run: |
           [[ "$RID" =~ ^[A-Za-z0-9_-]{4,40}$ ]] || { echo "id no válido"; exit 1; }
           which ffmpeg || (sudo apt-get update -q && sudo apt-get install -y -q ffmpeg)
-          pip install -q -U "yt-dlp[default,curl-cffi]" "mediapipe==0.10.21" "opencv-python-headless==4.10.0.84" "numpy<2"
+          pip install -q -U "yt-dlp[default,curl-cffi]" "mediapipe==0.10.21" faster-whisper "opencv-python-headless==4.10.0.84" "numpy<2"
           mkdir -p work
       - name: Descargar el vídeo
         run: |
@@ -45,9 +45,14 @@ jobs:
           yt-dlp --js-runtimes node --no-playlist --skip-download --write-subs --write-auto-subs \
             --sub-langs "es,es-orig,en-orig,en" --sub-format vtt -o "work/s.%(ext)s" -- "$URL" || true
       - name: Extraer cara y cuerpo
-        run: python tools/extraer.py work/v.mp4 work/marcas.ndjson
+        run: |
+          # a H.264, 10 fotogramas/s y como mucho 540 px de alto (lo lee cualquier versión de OpenCV)
+          ffmpeg -loglevel error -y -i work/v.mp4 -an -vf "fps=10,scale=-2:'min(540,ih)'" -c:v libx264 -preset veryfast -crf 26 work/v10.mp4
+          python tools/extraer.py work/v10.mp4 work/marcas.ndjson
       - name: Extraer audio
         run: ffmpeg -loglevel error -i work/v.mp4 -vn -ac 1 -ar 16000 -f f32le work/audio.raw || true
+      - name: Transcribir
+        run: python tools/transcribir.py work || true
       - name: Calcular indicadores
         run: node tools/procesar.mjs work work/resultado.json "$RID"
       - name: Avisar del error

@@ -156,7 +156,7 @@ $('ytMsg').addEventListener('click', e => {
 $('ghOff').addEventListener('click', () => { setTok(''); ytMsg('Conexión con GitHub eliminada de este dispositivo.'); });
 const gh = (path, opt = {}) => fetch(GH.api + path, { ...opt, headers: { Authorization: 'Bearer ' + getTok(), Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28', ...(opt.headers || {}) }, cache: 'no-store' });
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-const STEP_TXT = { 'Preparar': 'Preparando el servidor', 'Descargar el vídeo': 'Descargando el vídeo de YouTube', 'Extraer cara y cuerpo': 'Analizando cara y cuerpo fotograma a fotograma', 'Extraer audio': 'Extrayendo la voz', 'Calcular indicadores': 'Calculando indicadores', 'Entregar el resultado': 'Enviando el resultado' };
+const STEP_TXT = { 'Preparar': 'Preparando el servidor', 'Descargar el vídeo': 'Descargando el vídeo de YouTube', 'Extraer cara y cuerpo': 'Analizando cara y cuerpo fotograma a fotograma', 'Extraer audio': 'Extrayendo la voz', 'Transcribir': 'Transcribiendo lo que se dice', 'Calcular indicadores': 'Calculando indicadores', 'Entregar el resultado': 'Enviando el resultado' };
 
 async function cloudAnalyze() {
   const url = $('ytUrl').value.trim();
