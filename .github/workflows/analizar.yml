@@ -32,7 +32,7 @@ jobs:
         run: |
           [[ "$RID" =~ ^[A-Za-z0-9_-]{4,40}$ ]] || { echo "id no válido"; exit 1; }
           which ffmpeg || (sudo apt-get update -q && sudo apt-get install -y -q ffmpeg)
-          pip install -q -U yt-dlp "mediapipe==0.10.14" "opencv-python-headless==4.10.0.84" "numpy<2"
+          pip install -q -U yt-dlp "mediapipe==0.10.21" "opencv-python-headless==4.10.0.84" "numpy<2"
           mkdir -p work
       - name: Descargar el vídeo
         run: |
