@@ -1,0 +1,322 @@
+// app.js — interfaz simplificada: mensajes y alarmas de potencial desviación
+{
+const $ = id => document.getElementById(id);
+const vid = $('vid'), ov = $('ov');
+const MOD = { cara: 'var(--cara)', voz: 'var(--voz)', texto: 'var(--texto)' };
+const MODNAME = { cara: 'Cara', voz: 'Voz', texto: 'Palabras' };
+const ST = { alarma: ['var(--red)', 'ALARMA · potencial desviación'], atencion: ['var(--amber)', 'ATENCIÓN'], normal: ['var(--ok)', 'Normal'], base: ['var(--line)', 'Línea base'] };
+const S = { file: null, url: null, dur: 0, face: null, audio: null, msgs: [], demo: true, base: 20, thr: 2, busy: false, stop: false, notes: [] };
+
+const fmt = t => { t = Math.max(0, Math.round(t)); return Math.floor(t / 60) + ':' + String(t % 60).padStart(2, '0'); };
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const chById = id => NV.CHANNELS.find(c => c.id === id);
+const cap = s => s.charAt(0).toUpperCase() + s.slice(1);
+const prog = (p, t) => { $('prog').hidden = false; $('pBar').style.width = (p * 100).toFixed(1) + '%'; if (t) $('pTxt').textContent = t; };
+
+// ---------- vídeo ----------
+function onFile(e) {
+  const f = e.target.files && e.target.files[0]; if (!f) return;
+  if (S.url) URL.revokeObjectURL(S.url);
+  S.file = f; S.url = URL.createObjectURL(f); vid.srcObject = null; vid.src = S.url; vid.muted = true;
+  $('msg').hidden = true; $('go').hidden = false; $('go').disabled = true; $('go').textContent = 'Cargando vídeo…'; e.target.value = '';
+}
+$('fRec').addEventListener('change', onFile);
+$('fUp').addEventListener('change', onFile);
+vid.addEventListener('loadedmetadata', async () => {
+  if (!S.file) return;
+  let d = vid.duration;
+  if (!isFinite(d)) {
+    d = await new Promise(res => { const h = () => { if (isFinite(vid.duration)) { vid.removeEventListener('durationchange', h); res(vid.duration); } }; vid.addEventListener('durationchange', h); vid.currentTime = 1e7; setTimeout(() => res(vid.duration), 3000); });
+    vid.currentTime = 0;
+  }
+  S.dur = isFinite(d) ? d : 0;
+  ov.width = vid.videoWidth || 640; ov.height = vid.videoHeight || 480;
+  if (vid.videoWidth) $('stage').style.aspectRatio = vid.videoWidth + '/' + vid.videoHeight;
+  $('go').disabled = !S.dur; $('go').textContent = S.dur ? `Analizar vídeo (${fmt(S.dur)})` : 'No se pudo leer el vídeo';
+  if (S.dur && +$('base').value > S.dur * 0.5) $('base').value = Math.max(5, Math.round(S.dur * 0.3 / 5) * 5);
+});
+vid.addEventListener('error', () => { if (S.file) { $('go').textContent = 'Este formato no se puede reproducir aquí'; $('go').disabled = true; } });
+
+// ---------- MediaPipe ----------
+let fmP = null, lastLm = null;
+function getFM() {
+  if (fmP) return fmP;
+  fmP = (async () => {
+    if (!window.FaceMesh) throw new Error('No se cargó MediaPipe');
+    if (!window.__MPB) await new Promise((res, rej) => { const s = document.createElement('script'); s.src = 'mp/bin.js'; s.onload = res; s.onerror = () => rej(new Error('No se cargó el modelo')); document.head.append(s); });
+    const fm = new FaceMesh({ locateFile: f => 'mp/' + f });
+    fm.setOptions({ maxNumFaces: 1, refineLandmarks: true, minDetectionConfidence: 0.5, minTrackingConfidence: 0.5 });
+    fm.onResults(r => { lastLm = (r.multiFaceLandmarks && r.multiFaceLandmarks[0]) || null; drawOverlay(lastLm); });
+    await fm.initialize();
+    return fm;
+  })();
+  fmP.catch(() => { fmP = null; });
+  return fmP;
+}
+function drawOverlay(lm) {
+  const c = ov.getContext('2d'), w = ov.width, h = ov.height;
+  c.clearRect(0, 0, w, h); if (!lm) return;
+  const r = Math.max(1, w / 400);
+  c.fillStyle = 'rgba(255,255,255,.7)';
+  for (let i = 0; i < 468; i += 2) { const p = lm[i]; c.fillRect(p.x * w - r / 2, p.y * h - r / 2, r, r); }
+  c.fillStyle = '#e8251a';
+  for (const i of [33, 133, 362, 263, 159, 145, 386, 374, 61, 291, 13, 14, 105, 334, 107, 336, 1, 468, 473]) { const p = lm[i]; if (p) { c.beginPath(); c.arc(p.x * w, p.y * h, r * 2.2, 0, 7); c.fill(); } }
+}
+vid.addEventListener('play', () => { if (!S.busy) drawOverlay(null); });
+function seek(t) {
+  return new Promise(res => {
+    let done = false; const fin = () => { if (done) return; done = true; vid.removeEventListener('seeked', fin); clearTimeout(to); res(); };
+    const to = setTimeout(fin, 4000); vid.addEventListener('seeked', fin); vid.currentTime = t;
+  });
+}
+async function decodeAudio(file) {
+  const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return null;
+  const buf = await file.arrayBuffer(); const ac = new AC();
+  try {
+    const ab = await new Promise((res, rej) => { const p = ac.decodeAudioData(buf, res, rej); if (p && p.then) p.then(res, rej); });
+    const n = ab.length, ch = ab.numberOfChannels, mono = new Float32Array(n);
+    for (let c = 0; c < ch; c++) { const d = ab.getChannelData(c); for (let i = 0; i < n; i++) mono[i] += d[i] / ch; }
+    return { mono, sr: ab.sampleRate };
+  } finally { try { ac.close(); } catch (e) {} }
+}
+
+// ---------- cámara en directo ----------
+const coarse = matchMedia('(pointer: coarse)').matches;
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+const L = { on: false };
+let wake = null;
+async function keepAwake(on) { try { if (on && navigator.wakeLock) wake = await navigator.wakeLock.request('screen'); else if (!on && wake) { await wake.release(); wake = null; } } catch (e) {} }
+function hint(t) { $('liveHint').hidden = !t; $('liveHint').textContent = t || ''; }
+$('live').addEventListener('click', () => { if (L.on) stopLive(); else startLive(); });
+
+async function startLive() {
+  if (S.busy) return;
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { hint('Este navegador no da acceso a la cámara. Usa «Grabar con la cámara».'); return; }
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } }, audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } }); }
+  catch (e) { hint(window.claude ? 'Dentro de Claude la cámara en directo está bloqueada: abre la app instalada en el móvil o usa «Grabar con la cámara».' : 'No se pudo abrir la cámara: revisa el permiso de cámara y micrófono en el navegador.'); return; }
+  hint('');
+  S.busy = true; L.on = true; L.stream = stream; L.frames = []; L.chunks = []; L.audio = []; L.words = [];
+  $('live').classList.add('on'); $('live').textContent = '■ Detener y analizar'; $('go').disabled = true;
+  $('msg').hidden = true; $('stage').classList.add('mirror');
+  if (S.url) { URL.revokeObjectURL(S.url); S.url = null; } S.file = null;
+  vid.removeAttribute('src'); vid.srcObject = stream; vid.muted = true; vid.controls = false;
+  await vid.play().catch(() => {});
+  if (!vid.videoWidth) await new Promise(r => vid.addEventListener('loadedmetadata', r, { once: true }));
+  ov.width = vid.videoWidth; ov.height = vid.videoHeight; $('stage').style.aspectRatio = vid.videoWidth + '/' + vid.videoHeight;
+  keepAwake(true);
+  const fmReady = getFM().catch(() => null); // se carga mientras empieza la línea base
+  L.t0 = performance.now(); const now = () => (performance.now() - L.t0) / 1000; L.now = now;
+  const AC = window.AudioContext || window.webkitAudioContext; L.ac = new AC();
+  const src = L.ac.createMediaStreamSource(stream), proc = L.ac.createScriptProcessor(4096, 1, 1);
+  proc.onaudioprocess = e => { if (L.on) L.audio.push(new Float32Array(e.inputBuffer.getChannelData(0))); };
+  src.connect(proc); proc.connect(L.ac.destination); L.proc = proc; L.rate = L.ac.sampleRate;
+  try { L.rec = new MediaRecorder(stream); L.rec.ondataavailable = e => { if (e.data && e.data.size) L.chunks.push(e.data); }; L.rec.start(1000); } catch (e) { L.rec = null; }
+  if (SR) {
+    const r = new SR(); r.lang = 'es-ES'; r.continuous = true; r.interimResults = true; let segT = null;
+    r.onresult = e => { for (let i = e.resultIndex; i < e.results.length; i++) { const res = e.results[i]; if (segT == null) segT = Math.max(0, now() - 0.8); if (res.isFinal) { const tx = res[0].transcript.trim(); if (tx) L.words.push({ t: segT, text: tx }); segT = null; } } };
+    r.onend = () => { if (L.on) try { r.start(); } catch (e) {} };
+    r.onerror = () => {};
+    try { r.start(); } catch (e) {}
+    L.speech = r;
+  }
+  L.timer = setInterval(() => {
+    const t = now(), b = +$('base').value || 20; $('rec').hidden = false;
+    $('recTxt').textContent = t < b ? `Línea base: habla con normalidad · ${Math.ceil(b - t)} s` : `Analizando en directo ${fmt(t)} · pulsa Detener al acabar`;
+    if (t > 300) stopLive();
+  }, 250);
+  const fm = await fmReady;
+  if (!fm) hint('No se pudo cargar el modelo facial: se analizará solo la voz.');
+  const minDt = coarse ? 1 / 12 : 1 / 15; let last = -1;
+  while (L.on && fm) {
+    const t = now();
+    if (t - last >= minDt && vid.readyState >= 2) {
+      last = t; lastLm = null;
+      try { await fm.send({ image: vid }); } catch (e) {}
+      if (!L.on) break;
+      if (lastLm) { const f = NV.faceFeatures(lastLm, vid.videoWidth, vid.videoHeight); f.t = t; f.ok = true; L.frames.push(f); } else L.frames.push({ t, ok: false });
+    } else await new Promise(r => requestAnimationFrame(r));
+  }
+}
+
+async function stopLive() {
+  if (!L.on) return;
+  L.on = false; clearInterval(L.timer); $('rec').hidden = true;
+  $('live').classList.remove('on'); $('live').textContent = '● Cámara en directo';
+  const dur = L.now();
+  try { L.speech && L.speech.stop(); } catch (e) {}
+  if (L.rec && L.rec.state !== 'inactive') await new Promise(r => { L.rec.onstop = r; try { L.rec.stop(); } catch (e) { r(); } setTimeout(r, 3000); });
+  try { L.proc.disconnect(); } catch (e) {} try { L.ac.close(); } catch (e) {}
+  L.stream.getTracks().forEach(t => t.stop());
+  vid.srcObject = null; $('stage').classList.remove('mirror'); drawOverlay(null);
+  try {
+    prog(0.05, 'Analizando la voz…');
+    const n = L.audio.reduce((s, x) => s + x.length, 0), mono = new Float32Array(n); let o = 0;
+    for (const x of L.audio) { mono.set(x, o); o += x.length; }
+    S.audio = n > L.rate ? await NV.analyzeAudio(mono, L.rate, p => prog(0.05 + 0.9 * p, 'Analizando la voz…')) : null;
+    const pf = NV.processFace(L.frames); S.face = L.frames.length ? { frames: L.frames, ...pf } : null;
+    S.dur = dur; S.notes = [];
+    if (S.face && pf.detected < 0.5) S.notes.push(`Cara detectada solo en el ${Math.round(pf.detected * 100)} % del tiempo: mejora luz o encuadre.`);
+    if (L.words.length) { $('tx').value = L.words.map(w => `[${fmt(w.t)}] ${w.text}`).join('\n'); $('wordsBox').open = true; save(); }
+    if (L.chunks.length) { S.url = URL.createObjectURL(new Blob(L.chunks, { type: L.chunks[0].type || 'video/webm' })); vid.src = S.url; }
+    vid.controls = true; S.demo = false; compute();
+    $('go').hidden = true;
+    $('secList').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  } finally { S.busy = false; keepAwake(false); $('prog').hidden = true; }
+}
+
+// ---------- análisis ----------
+$('go').addEventListener('click', async () => {
+  if (S.busy || !S.file) return;
+  S.busy = true; S.stop = false; $('go').disabled = true; keepAwake(true);
+  vid.muted = true; const pp = vid.play(); if (pp && pp.then) pp.then(() => vid.pause(), () => {}); else vid.pause();
+  const notes = [];
+  try {
+    prog(0, 'Extrayendo el audio…'); S.audio = null;
+    try { const a = await decodeAudio(S.file); if (a) S.audio = await NV.analyzeAudio(a.mono, a.sr, p => prog(p * 0.15, 'Analizando la voz…')); }
+    catch (e) { notes.push('No se pudo leer el audio.'); }
+    prog(0.15, 'Cargando el modelo facial…');
+    let fm = null; try { fm = await getFM(); } catch (e) { notes.push('No se pudo cargar el modelo facial en este navegador.'); }
+    S.face = null;
+    if (fm) {
+      vid.pause();
+      const fps = coarse ? 10 : 12, total = Math.max(1, Math.floor(S.dur * fps)), frames = [];
+      for (let i = 0; i <= total && !S.stop; i++) {
+        const t = Math.min(S.dur - 0.01, i / fps);
+        await seek(t); lastLm = null;
+        try { await fm.send({ image: vid }); } catch (e) {}
+        if (lastLm) { const f = NV.faceFeatures(lastLm, vid.videoWidth, vid.videoHeight); f.t = t; f.ok = true; frames.push(f); } else frames.push({ t, ok: false });
+        if (i % 3 === 0) prog(0.15 + 0.85 * i / total, `Analizando la cara… ${fmt(t)} de ${fmt(S.dur)}`);
+      }
+      if (S.stop) notes.push('Análisis detenido en ' + fmt(frames.length ? frames[frames.length - 1].t : 0) + '.');
+      const pf = NV.processFace(frames); S.face = { frames, ...pf };
+      if (pf.detected < 0.5) notes.push(`Cara detectada solo en el ${Math.round(pf.detected * 100)} % del vídeo: mejora luz o encuadre.`);
+    }
+    S.demo = false; S.notes = notes; compute(); vid.currentTime = 0;
+    $('secList').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  } catch (e) { $('pTxt').textContent = 'Error: ' + (e && e.message || e); }
+  finally { S.busy = false; keepAwake(false); $('go').disabled = false; $('go').textContent = 'Volver a analizar'; setTimeout(() => { $('prog').hidden = true; }, 600); }
+});
+$('stop').addEventListener('click', () => { S.stop = true; });
+
+function parseTx() {
+  const timed = [];
+  for (const line of $('tx').value.split('\n')) { const m = line.match(/^\s*\[(\d+):(\d{1,2})\]\s*(.*)$/); if (m) timed.push({ t: +m[1] * 60 + +m[2], text: m[3] }); }
+  return timed;
+}
+
+function compute() {
+  S.base = +$('base').value || 20; S.thr = +$('thr').value || 2;
+  if (S.demo) { demo(); }
+  else {
+    const words = parseTx(), o = { duration: S.dur, base: S.base, face: S.face, audio: S.audio, words };
+    const sc = NV.score(NV.windowize({ ...o, W: 2 }), { base: S.base });
+    S.msgs = NV.judge(NV.addLatency(NV.measure({ ...o, segs: NV.segments(S.audio, S.dur) })), sc, { base: S.base, thr: S.thr });
+  }
+  render();
+}
+for (const id of ['base', 'thr']) $(id).addEventListener('change', () => { compute(); save(); });
+
+// ---------- demo ----------
+function demo() {
+  let seed = 11; const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647 - 0.5; };
+  S.dur = 96;
+  const means = { parpadeo: 17, mirada: 10, micro: 6, cabeza: 0.12, gestos: 0.05, labios: 0.11, asimetria: 0.012, cejas: 0.075, ceno: 0.21, tono: 7, variacion: 2.2, volumen: -28, pausas: 22, velocidad: 4.6, texto: 0.6 };
+  const sd = { parpadeo: 3, mirada: 6, micro: 3, cabeza: 0.03, gestos: 0.01, labios: 0.004, asimetria: 0.003, cejas: 0.004, ceno: 0.004, tono: 0.6, variacion: 0.4, volumen: 1.2, pausas: 6, velocidad: 0.4, texto: 0.5 };
+  const bumps = [[44, 50, { parpadeo: 3.1, mirada: 2.8, micro: 3, tono: 2.6, pausas: 2.9, labios: -2.5 }], [63, 67, { cejas: 2.3, volumen: 2.2 }], [72, 77, { gestos: -2.6, volumen: -2.4, velocidad: -2.8, texto: 3.5 }]];
+  const gen = (a, b, k) => { let z = rnd() * 1.4; for (const [x, y, m] of bumps) if (a < y && b > x && m[k]) z = m[k] + rnd() * 0.3; return means[k] + z * sd[k]; };
+  const wins = []; for (let t = 0; t < S.dur; t += 2) { const v = {}; for (const k in means) v[k] = gen(t, t + 2, k); wins.push({ t0: t, t1: t + 2, v }); }
+  const sc = NV.score(wins, { base: S.base });
+  const texts = { 44: 'Bueno, la verdad es que no sé… creo que salí sobre las ocho', 72: 'Eh, o sea, te lo juro, yo no estuve allí', 63: '¿Cómo que dónde estaba?', 4: 'Hoy he venido en coche, había bastante tráfico', 28: 'Trabajo en el área de operación desde hace años' };
+  const msgs = []; let t = 0.5, i = 0;
+  while (t < S.dur - 2) {
+    const len = 3 + (i % 3) * 1.2; const t0 = Math.round(t), t1 = Math.min(S.dur, t0 + len);
+    const v = {}; for (const k in means) v[k] = gen(t0, t1, k) * 0.5 + gen(t0, t1, k) * 0.5;
+    msgs.push({ t0, t1, v, text: texts[t0] || '' }); t = t1 + 1.2; i++;
+  }
+  for (const m of msgs) for (const [x, , ] of bumps) if (Math.abs(m.t0 - x) <= 2 && texts[x]) m.text = texts[x];
+  NV.addLatency(msgs); for (const m of msgs) if (m.v.latencia != null) m.v.latencia = 1.2 + rnd() * 0.5 + (Math.abs(m.t0 - 72) <= 2 ? 1.6 : 0);
+  S.msgs = NV.judge(msgs, sc, { base: S.base, thr: S.thr });
+}
+
+// ---------- pintado ----------
+function render() {
+  const ms = S.msgs, n = k => ms.filter(m => m.status === k).length;
+  const al = n('alarma');
+  $('demo').hidden = !S.demo;
+  $('nAl').textContent = al;
+  $('nTxt').textContent = al === 1 ? 'alarma de potencial desviación' : 'alarmas de potencial desviación';
+  $('cA').textContent = al; $('cT').textContent = n('atencion'); $('cN').textContent = n('normal');
+  const judged = ms.filter(m => m.status !== 'base').length;
+  $('meta').textContent = `${judged} mensajes analizados en ${fmt(S.dur)} · línea base 0:00–${fmt(S.base)}` + (S.notes.length ? ' · ' + S.notes.join(' ') : '');
+  const X = t => (t / S.dur * 100).toFixed(2) + '%';
+  $('tl').innerHTML = `<div class="bl" style="width:${X(S.base)}"></div>` + ms.map((m, i) => `<i data-i="${i}" title="${fmt(m.t0)} · ${ST[m.status][1]}" style="left:${X(m.t0)};width:calc(${X(m.t1 - m.t0)} - 1px);--c:${ST[m.status][0]}"></i>`).join('') + '<div class="cur" id="cur"></div>';
+  $('axis').innerHTML = [0, 1, 2, 3, 4].map(k => `<span>${fmt(S.dur * k / 4)}</span>`).join('');
+  renderList();
+}
+function renderList() {
+  const all = $('showAll').checked, txOn = parseTx().length || S.demo;
+  const ms = S.msgs.filter(m => m.status === 'alarma' || m.status === 'atencion' || (all && m.status !== 'base'));
+  ms.sort((a, b) => (a.status === 'alarma' ? 0 : 1) - (b.status === 'alarma' ? 0 : 1) || a.t0 - b.t0);
+  if (!ms.length) { $('list').innerHTML = '<p class="empty">Ningún mensaje se desvía de la línea base. Prueba con sensibilidad alta o revisa que la línea base sea charla neutra.</p>'; return; }
+  $('list').innerHTML = ms.map(m => {
+    const [c, lab] = ST[m.status];
+    const q = m.text ? `<q>${esc(m.text)}</q>` : `<q class="none">${txOn ? 'Sin texto en este tramo' : 'Añade lo que se dice (abajo) para ver la frase'}</q>`;
+    const li = m.changes.slice(0, 6).map(x => { const ch = chById(x.id); return `<li style="--m:${MOD[ch.mod]}">${cap(x.z > 0 ? ch.up : ch.down)}<em>${MODNAME[ch.mod]} · ${x.z > 0 ? '+' : ''}${x.z.toFixed(1)}σ</em></li>`; }).join('');
+    return `<article class="card ${m.status}" style="--c:${c}"><header><span class="badge">${lab}</span><button data-t="${m.t0}" ${S.demo ? 'disabled' : ''}>Ver ${fmt(m.t0)}</button></header>${q}${li ? `<ul>${li}</ul>` : '<p class="empty">Sin indicadores fuera de rango.</p>'}<p class="tech">${tech(m)}</p></article>`;
+  }).join('');
+}
+function pf(p) { if (p == null) return '—'; if (p >= 0.001) return p.toFixed(3); const [m, e] = p.toExponential(1).split('e'); return m + '×10' + String(+e).replace(/./g, c => '⁰¹²³⁴⁵⁶⁷⁸⁹'['0123456789'.indexOf(c)] || '⁻'); }
+function tech(m) { return `Desviación conjunta ${(m.sig || 0).toFixed(1)}σ · Mahalanobis D²=${(m.d2 || 0).toFixed(1)} (${m.df} gl) · p=${pf(m.p)} · q(FDR)=${pf(m.q)} · ${m.changes.length}/${m.df} indicadores ≥ ${S.thr}σ`; }
+$('showAll').addEventListener('change', renderList);
+$('list').addEventListener('click', e => {
+  const b = e.target.closest('button[data-t]'); if (!b) return;
+  vid.currentTime = Math.max(0, +b.dataset.t - 0.5); vid.muted = false;
+  $('stage').scrollIntoView({ behavior: 'smooth', block: 'center' }); const p = vid.play(); if (p && p.catch) p.catch(() => {});
+});
+$('tl').addEventListener('click', e => {
+  if (S.demo || S.busy) return; const r = $('tl').getBoundingClientRect();
+  vid.currentTime = (e.clientX - r.left) / r.width * S.dur;
+});
+vid.addEventListener('timeupdate', () => { const c = $('cur'); if (c && !S.demo) c.style.left = (vid.currentTime / S.dur * 100) + '%'; });
+
+// ---------- texto y dictado ----------
+$('txGo').addEventListener('click', () => { if (!S.demo) compute(); save(); });
+$('tx').addEventListener('input', save);
+let dict = null, listening = false, segStart = null;
+if (window.claude && window.claude.use) {
+  window.claude.use('dictation').then(d => {
+    if (!d) return; dict = d; $('dict').hidden = false;
+    d.onPartial(() => { if (segStart == null) segStart = vid.currentTime; });
+    d.onFinal(({ text }) => { if (!text) return; const t = segStart ?? vid.currentTime; segStart = null; const ta = $('tx'); ta.value += (ta.value && !ta.value.endsWith('\n') ? '\n' : '') + `[${fmt(t)}] ${text}`; save(); });
+    d.onState(({ state }) => { listening = state === 'listening'; $('dict').textContent = listening ? 'Parar el dictado' : 'Dictar mientras suena el vídeo'; if (!listening) { vid.pause(); if (!S.demo) compute(); } });
+  }).catch(() => {});
+}
+$('dict').addEventListener('click', () => {
+  if (!dict) return;
+  if (listening) { dict.stop().catch(() => {}); return; }
+  if (!S.file) return;
+  dict.start().catch(() => {});
+  vid.muted = false; vid.currentTime = 0; const p = vid.play(); if (p && p.catch) p.catch(() => {});
+});
+vid.addEventListener('ended', () => { if (listening && dict) dict.stop().catch(() => {}); });
+
+// ---------- copiar ----------
+$('copy').addEventListener('click', () => {
+  const L = [`Analizador no verbal — ${fmt(S.dur)}${S.demo ? ' (ejemplo simulado)' : ''}`, `Línea base 0:00–${fmt(S.base)} · umbral ±${S.thr}σ`, ''];
+  for (const m of S.msgs.filter(x => x.status === 'alarma' || x.status === 'atencion')) {
+    L.push(`${fmt(m.t0)}–${fmt(m.t1)} · ${ST[m.status][1]}${m.text ? ' — «' + m.text + '»' : ''}`);
+    L.push('   ' + tech(m));
+    for (const x of m.changes) L.push(`   - ${cap(x.z > 0 ? chById(x.id).up : chById(x.id).down)} (${MODNAME[chById(x.id).mod]}, ${x.z > 0 ? '+' : ''}${x.z.toFixed(1)}σ)`);
+  }
+  if (L.length === 3) L.push('Sin mensajes con desviación.');
+  navigator.clipboard.writeText(L.join('\n')).then(() => { $('copyMsg').textContent = 'Copiado'; }, () => { $('copyMsg').textContent = 'No se pudo copiar'; });
+  setTimeout(() => { $('copyMsg').textContent = ''; }, 2500);
+});
+
+// ---------- estado ----------
+function save() { try { window.claude?.hot?.snapshot?.(() => ({ tx: $('tx').value, base: $('base').value, thr: $('thr').value })); } catch (e) {} }
+function start(d) { d = d || {}; if (d.tx) { $('tx').value = d.tx; $('wordsBox').open = true; } if (d.base) $('base').value = d.base; if (d.thr) $('thr').value = d.thr; compute(); save(); }
+window.claude?.hot?.ready ? window.claude.hot.ready(start) : start(window.claude?.hot?.data ?? {});
+if ('serviceWorker' in navigator && !window.claude) navigator.serviceWorker.register('sw.js').catch(() => {});
+}

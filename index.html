@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0b0d0f">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Analizador">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<title>Analizador no verbal</title>
+<meta name="claude:search" content="Herramienta que analiza un vídeo de una persona hablando, frase a frase: cara, voz y palabras comparadas con su propia línea base. Marca en rojo como alarma de potencial desviación los mensajes donde varios indicadores cambian a la vez y explica cuáles. Estilo sala de control, con vídeo, una barra de tiempo coloreada y tarjetas de alarma; parecido a un detector de estrés o analizador de comportamiento.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@600;700&family=Inter:wght@400;500;600&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#d5dbe0,#16191c);--panel:light-dark(#ffffff,#1f2428);--ink:light-dark(#0b0d0f,#eef1f3);--mute:light-dark(#56616b,#9aa6b1);--line:light-dark(#b8c1c9,#343c43);--red:#e8251a;--amber:light-dark(#c98a00,#f0b429);--ok:light-dark(#9aa6b1,#4d5862);--base:light-dark(#e3e8ec,#2a3036);--cara:light-dark(#0b0d0f,#eef1f3);--voz:light-dark(#3f6c8c,#8fb7d3);--texto:light-dark(#8a6d00,#e2c35a)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"Inter Tight",Inter,sans-serif;font-weight:700;line-height:1.05;margin:0}
+.wrap{max-width:1240px;margin:0 auto;padding:0 16px}
+button,.btn{font:600 15px/1 Inter,sans-serif;min-height:44px;padding:0 18px;border-radius:6px;border:1.5px solid var(--ink);background:var(--panel);color:var(--ink);cursor:pointer;display:inline-flex;align-items:center;gap:8px}
+button:focus-visible,.btn:focus-within,select:focus-visible,input:focus-visible,textarea:focus-visible,summary:focus-visible{outline:3px solid var(--red);outline-offset:2px}
+button:disabled{opacity:.45;cursor:default}
+.primary{background:var(--red)!important;border-color:var(--red)!important;color:#fff!important}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+.top{background:#0b0d0f;color:#fff;padding:16px 0}
+.top .wrap{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 18px}
+.top h1{font-size:clamp(32px,5vw,46px)}
+.top p{margin:0;color:#b9c3cc}
+.top i{display:inline-block;width:12px;height:12px;border-radius:50%;background:var(--red);margin-right:10px;vertical-align:2px}
+</style>
+<header class="top"><div class="wrap"><h1><i></i>Analizador no verbal</h1><p>Frase a frase: dónde se desvían los indicadores respecto a la línea base.</p></div></header>
+
+<style>
+.deck{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr);gap:16px;padding-block:16px}
+@media(max-width:860px){.deck{grid-template-columns:minmax(0,1fr)}}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:14px}
+.stage{position:relative;background:#0b0d0f;border-radius:6px;overflow:hidden;aspect-ratio:3/4;max-height:60vh;width:100%}
+.stage video,.stage canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+.stage canvas{pointer-events:none}
+.msg{position:absolute;inset:0;display:grid;place-items:center;text-align:center;color:#c9d1d8;padding:24px;font-size:15px}
+.msg b{display:block;color:#fff;font:700 22px/1.2 "Inter Tight",sans-serif;margin-bottom:6px}
+.live{width:100%;justify-content:center;margin-top:12px;font-size:17px;min-height:52px}
+.live.on{background:#0b0d0f!important;border-color:#0b0d0f!important}
+.hint{font-size:13px;color:var(--mute);margin:6px 0 0}
+.rec{position:absolute;left:10px;right:10px;top:10px;display:flex;justify-content:center;pointer-events:none}
+.rec span{background:rgba(11,13,15,.8);color:#fff;border-radius:20px;padding:6px 14px;font:600 14px/1.2 Inter,sans-serif}
+.rec span::before{content:"";display:inline-block;width:10px;height:10px;border-radius:50%;background:var(--red);margin-right:8px;vertical-align:0}
+.mirror video,.mirror canvas{transform:scaleX(-1)}
+.src{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px}
+.src .btn{justify-content:center}
+.go{width:100%;justify-content:center;margin-top:8px;background:var(--ink);color:var(--panel)}
+details.set{margin-top:10px;font-size:14px;color:var(--mute)}
+details.set summary{cursor:pointer;min-height:32px;display:flex;align-items:center}
+.set .g{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:6px}
+.set label{display:grid;gap:4px}
+select,input[type=number]{font:16px Inter,sans-serif;min-height:44px;border:1.5px solid var(--line);border-radius:6px;background:var(--panel);color:var(--ink);padding:0 8px;width:100%}
+.prog{margin-top:10px;font-size:13px;color:var(--mute)}
+.prog .bar{height:8px;background:var(--base);border-radius:4px;overflow:hidden;margin-bottom:6px}
+.prog .bar i{display:block;height:100%;width:0;background:var(--red)}
+.big{display:flex;align-items:center;gap:16px}
+.big b{font:700 clamp(64px,10vw,96px)/.9 "Inter Tight",sans-serif;color:var(--red)}
+.big span{font:700 clamp(22px,3vw,28px)/1.1 "Inter Tight",sans-serif}
+.meta{color:var(--mute);font-size:14px;margin:8px 0 0}
+.tag{display:inline-block;margin-top:8px;font-size:13px;background:var(--base);border-radius:4px;padding:4px 8px;color:var(--mute)}
+.counts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:16px 0}
+.counts div{border-top:5px solid var(--c);padding-top:6px;font-size:14px;color:var(--mute)}
+.counts strong{display:block;font:700 30px/1 "Inter Tight",sans-serif;color:var(--ink)}
+.tl{position:relative;height:56px;background:var(--base);border-radius:6px;overflow:hidden;cursor:pointer}
+.tl i{position:absolute;top:8px;bottom:8px;border-radius:3px;background:var(--c)}
+.tl .cur{position:absolute;top:0;bottom:0;width:2px;background:var(--red);left:0}
+.tl .bl{position:absolute;top:0;bottom:0;left:0;border-right:2px dashed var(--mute)}
+.axis{display:flex;justify-content:space-between;font-size:12px;color:var(--mute);margin-top:4px}
+.legend{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:13px;color:var(--mute);margin-top:10px}
+.legend span::before{content:"";display:inline-block;width:12px;height:12px;border-radius:2px;background:var(--c);margin-right:6px;vertical-align:-1px}
+</style>
+<main class="wrap deck">
+  <section class="panel">
+    <div class="stage" id="stage">
+      <video id="vid" playsinline muted controls preload="auto"></video>
+      <canvas id="ov"></canvas>
+      <div class="rec" id="rec" hidden><span id="recTxt"></span></div>
+      <div class="msg" id="msg"><div><b>Sin vídeo cargado</b>Grábate con la cámara frontal o sube un vídeo de alguien hablando. Empieza con 20 s de charla neutra.</div></div>
+    </div>
+    <button class="live primary" id="live">● Cámara en directo</button>
+    <p class="hint" id="liveHint" hidden></p>
+    <div class="src">
+      <label class="btn" for="fRec">Grabar con la cámara</label><input type="file" id="fRec" accept="video/*" capture="user" hidden>
+      <label class="btn" for="fUp">Subir vídeo</label><input type="file" id="fUp" accept="video/*" hidden>
+    </div>
+    <button class="go" id="go" disabled hidden>Analizar vídeo</button>
+    <div class="prog" id="prog" hidden><div class="bar"><i id="pBar"></i></div><span id="pTxt"></span> <button id="stop" style="min-height:30px;padding:0 10px;font-size:13px;margin-left:6px">Detener</button></div>
+    <details class="set"><summary>Ajustes</summary><div class="g">
+      <label>Línea base (s)<input type="number" id="base" min="5" max="120" step="5" value="20"></label>
+      <label>Sensibilidad<select id="thr"><option value="1.5">Alta</option><option value="2" selected>Media</option><option value="2.5">Baja</option></select></label>
+    </div></details>
+  </section>
+
+  <section class="panel">
+    <div class="big"><b id="nAl">–</b><span id="nTxt">alarmas de potencial desviación</span></div>
+    <p class="meta" id="meta"></p>
+    <span class="tag" id="demo">Ejemplo con datos simulados: graba o sube un vídeo para ver el tuyo</span>
+    <div class="counts">
+      <div style="--c:var(--red)"><strong id="cA">0</strong>alarma</div>
+      <div style="--c:var(--amber)"><strong id="cT">0</strong>atención</div>
+      <div style="--c:var(--ok)"><strong id="cN">0</strong>normal</div>
+    </div>
+    <div class="tl" id="tl"></div>
+    <div class="axis" id="axis"></div>
+    <div class="legend"><span style="--c:var(--line)">línea base</span><span style="--c:var(--ok)">normal</span><span style="--c:var(--amber)">atención (2 indicadores)</span><span style="--c:var(--red)">alarma (3 o más, de cara y voz/palabras)</span></div>
+  </section>
+</main>
+
+<style>
+.band{padding:32px 0;border-top:1px solid var(--line)}
+.band h2{font-size:clamp(26px,4vw,34px)}
+.lead{color:var(--mute);max-width:70ch;margin:8px 0 16px}
+.list{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,340px),1fr));gap:12px}
+.card{background:var(--panel);border:1px solid var(--line);border-left:8px solid var(--c);border-radius:8px;padding:14px;display:grid;gap:10px;align-content:start}
+.card header{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.badge{font:700 13px/1 Inter,sans-serif;color:#fff;background:var(--c);border-radius:4px;padding:6px 8px}
+.card.atencion .badge{color:#0b0d0f}
+.card h3{font-size:22px}
+.card q{font-size:16px;font-style:italic}
+.card q.none{font-style:normal;color:var(--mute);font-size:14px}
+.card ul{margin:0;padding:0;list-style:none;display:grid;gap:4px}
+.card li{display:flex;justify-content:space-between;gap:8px;font-size:15px;border-left:4px solid var(--m);padding-left:8px}
+.card .tech{margin:0;font-size:12px;color:var(--mute);font-variant-numeric:tabular-nums;border-top:1px solid var(--line);padding-top:8px}
+.card li em{font-style:normal;color:var(--mute);font-size:13px;white-space:nowrap}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:10px 0}
+.chk{display:flex;align-items:center;gap:8px;font-size:15px;min-height:44px}
+.chk input{width:20px;height:20px}
+.empty{color:var(--mute)}
+details.words summary{cursor:pointer;font:700 clamp(22px,3vw,28px)/1.1 "Inter Tight",sans-serif;min-height:44px;display:flex;align-items:center}
+textarea{width:100%;min-height:130px;font:16px/1.5 Inter,sans-serif;border:1.5px solid var(--line);border-radius:6px;background:var(--panel);color:var(--ink);padding:10px;margin-top:8px}
+footer{padding:20px 0 40px;color:var(--mute);font-size:13px;border-top:1px solid var(--line)}
+</style>
+
+<section class="band" id="secList"><div class="wrap">
+  <h2>Mensajes con desviación</h2>
+  <p class="lead">Cada mensaje es una frase entre pausas. Se compara con la línea base de la misma persona; la alarma indica que varios indicadores se apartaron a la vez. Es una señal para repreguntar, no una prueba de mentira.</p>
+  <div class="row"><label class="chk"><input type="checkbox" id="showAll"> Mostrar también los normales</label><button id="copy">Copiar resultados</button><span id="copyMsg" class="empty"></span></div>
+  <div class="list" id="list"></div>
+</div></section>
+
+<section class="band"><div class="wrap">
+  <details class="words" id="wordsBox"><summary>Añadir lo que se dice (opcional)</summary>
+    <p class="lead">Con el texto, cada tarjeta muestra la frase y se suma el indicador de evasivas. Díctalo mientras suena el vídeo o pégalo con el minuto delante: <b>[0:42] pues la verdad es que…</b></p>
+    <textarea id="tx" placeholder="[0:05] Hola, me llamo…"></textarea>
+    <div class="row"><button id="dict" hidden>Dictar mientras suena el vídeo</button><button id="txGo" class="primary">Aplicar texto</button></div>
+  </details>
+</div></section>
+
+<footer><div class="wrap">
+<details><summary style="cursor:pointer;min-height:36px">Cómo se detectan los desvíos</summary>
+<p>Cara: MediaPipe Face Mesh (478 puntos e iris, 12 fps). Parpadeo por relación de aspecto del ojo (EAR); mirada apartada como % de fotogramas por encima del percentil 90 de la línea base; microgestos como picos de movimiento facial &gt;5 MAD de duración ≤0,5 s; labios, asimetría, cejas y entrecejo solo con la cara de frente (control de calidad por giro). Voz: tono por YIN, dispersión robusta del tono (P90–P10), volumen, silencios, sílabas por segundo y latencia antes de cada mensaje. Palabras: léxico de evasivas, muletillas y apelaciones a la sinceridad.</p>
+<p>Cada mensaje se compara con la línea base robusta (mediana y MAD) con el error ajustado a su duración y un centro adaptativo frente a la deriva lenta. Los indicadores se combinan en una distancia de Mahalanobis con la correlación de la línea base (Spearman con contracción) y se contrasta con χ²; los p-valores se corrigen por comparaciones múltiples (Benjamini-Hochberg). Alarma: ≥3 indicadores fuera de umbral de al menos dos canales y q ≤ 0,2.</p>
+</details>
+<p>Ninguna señal es propia de la mentira: los cambios reflejan estrés, esfuerzo o emoción. Todo se procesa en tu dispositivo; el vídeo no sale de él.</p>
+</div></footer>
+
+<script src="analysis.js"></script>
+<script src="mp/shim.js"></script>
+<script src="mp/face_mesh.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
