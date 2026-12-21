@@ -370,5 +370,9 @@ $('copy').addEventListener('click', () => {
 function save() { try { window.claude?.hot?.snapshot?.(() => ({ tx: $('tx').value, base: $('base').value, thr: $('thr').value })); } catch (e) {} }
 function start(d) { d = d || {}; if (d.tx) { $('tx').value = d.tx; $('wordsBox').open = true; } if (d.base) $('base').value = d.base; if (d.thr) $('thr').value = d.thr; compute(); save(); }
 window.claude?.hot?.ready ? window.claude.hot.ready(start) : start(window.claude?.hot?.data ?? {});
-if ('serviceWorker' in navigator && !window.claude) navigator.serviceWorker.register('sw.js').catch(() => {});
+if ('serviceWorker' in navigator && !window.claude) {
+  const had = !!navigator.serviceWorker.controller; let reloaded = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (had && !reloaded && !S.busy) { reloaded = true; location.reload(); } }); // versión nueva: recarga una vez
+  navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => {});
+}
 }
