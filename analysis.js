@@ -343,14 +343,15 @@
     return { m, s, n: vals.length };
   };
 
-  NV.score = function (wins, { base = 20 }) {
-    const stats = {};
+  // global = true: la referencia es el comportamiento habitual en todo el vídeo (mediana y MAD de todo)
+  NV.score = function (wins, { base = 20, global = false }) {
+    const stats = {}, inBase = w => global || w.t1 <= base + 1e-6;
     for (const ch of NV.CHANNELS) {
-      const bv = wins.filter(w => w.t1 <= base + 1e-6 && w.v[ch.id] != null).map(w => w.v[ch.id]);
+      const bv = wins.filter(w => inBase(w) && w.v[ch.id] != null).map(w => w.v[ch.id]);
       if (bv.length >= 3) stats[ch.id] = NV.robustStats(bv, ch);
     }
     // matriz de correlación de la línea base (Spearman sobre z robustos), con contracción hacia la identidad
-    const ids = Object.keys(stats), bw = wins.filter(w => w.t1 <= base + 1e-6);
+    const ids = Object.keys(stats), bw = wins.filter(inBase);
     const Z = bw.map(w => ids.map(id => w.v[id] == null ? null : (w.v[id] - stats[id].m) / stats[id].s));
     const R = ids.map((_, i) => ids.map((_, j) => {
       if (i === j) return 1;
@@ -365,21 +366,21 @@
   };
 
   // Valora cada mensaje: z robusto ajustado por duración, línea base adaptativa, Mahalanobis + χ² y control FDR
-  NV.judge = function (msgs, sc, { base = 20, thr = 2, W = 2 }) {
+  NV.judge = function (msgs, sc, { base = 20, thr = 2, W = 2, global = false }) {
     const stats = { ...sc.stats };
-    const lat = msgs.filter(m => m.t1 <= base + 0.5 && m.v.latencia != null).map(m => m.v.latencia);
+    const lat = msgs.filter(m => (global || m.t1 <= base + 0.5) && m.v.latencia != null).map(m => m.v.latencia);
     if (lat.length >= 3) stats.latencia = NV.robustStats(lat, NV.CHANNELS.find(c => c.id === 'latencia'));
     const avail = new Set(Object.keys(stats).map(id => NV.CHANNELS.find(c => c.id === id).mod));
     const { ids, R, lambda } = sc.corr;
     for (const m of msgs) {
-      m.isBase = m.t1 <= base + 0.5;
+      m.isBase = !global && m.t1 <= base + 0.5;
       const prev = msgs.filter(p => p !== m && !p.isBase && p.status === 'normal' && p.t1 <= m.t0 && p.t1 >= m.t0 - 30);
       const f = Math.max(0.6, Math.sqrt(W / Math.max(W, m.t1 - m.t0)));
       m.z = {};
       for (const [id, st] of Object.entries(stats)) {
         if (m.v[id] == null) continue;
         let c = st.m; const pv = prev.map(p => p.v[id]).filter(x => x != null);
-        if (!m.isBase && pv.length >= 3) c = 0.75 * st.m + 0.25 * median(pv); // deriva lenta (cansancio, relajación)
+        if (!global && !m.isBase && pv.length >= 3) c = 0.75 * st.m + 0.25 * median(pv); // deriva lenta (cansancio, relajación)
         m.z[id] = (m.v[id] - c) / (st.s * f);
       }
       // distancia de Mahalanobis sobre los indicadores disponibles

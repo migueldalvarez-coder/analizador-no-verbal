@@ -6,7 +6,7 @@ if glob.glob(os.path.join(work, '*.vtt')):
     print('hay subtítulos de YouTube; no hace falta transcribir'); sys.exit(0)
 from faster_whisper import WhisperModel
 model = WhisperModel('base', device='cpu', compute_type='int8')
-segs, info = model.transcribe(os.path.join(work, 'v.mp4'), vad_filter=True, beam_size=1)
+segs, info = model.transcribe(os.path.join(work, 'v.mp4'), vad_filter=False, beam_size=1, condition_on_previous_text=False)
 with open(os.path.join(work, 'transcripcion.txt'), 'w') as f:
     for s in segs:
         t = int(s.start)

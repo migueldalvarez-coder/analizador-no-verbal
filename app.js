@@ -17,6 +17,7 @@ const prog = (p, t) => { $('prog').hidden = false; $('pBar').style.width = (p * 
 function onFile(e) {
   const f = e.target.files && e.target.files[0]; if (!f) return;
   if (S.url) URL.revokeObjectURL(S.url);
+  $('bmode').value = 'todo';
   S.file = f; S.url = URL.createObjectURL(f); vid.srcObject = null; vid.src = S.url; vid.muted = true;
   $('msg').hidden = true; $('go').hidden = false; $('go').disabled = true; $('go').textContent = 'Cargando vídeo…'; e.target.value = '';
 }
@@ -206,7 +207,9 @@ async function cloudAnalyze() {
     $('ytGo').disabled = false; $('ytGo').textContent = '● Analizar este vídeo';
   }
 }
+window.__nvLoad = r => loadCloud(r); // para pruebas
 function loadCloud(r) {
+  $('bmode').value = 'todo';
   S.face = r.face && r.face.frames.length ? r.face : null; S.audio = r.audio; S.dur = r.duration; S.file = null;
   if (S.url) { URL.revokeObjectURL(S.url); S.url = null; }
   S.yt = r.videoId; S.notes = [];
@@ -251,6 +254,7 @@ async function startLive(mode) {
     catch (e) { hint(window.claude ? 'Dentro de Claude la cámara en directo está bloqueada: abre la app instalada en el móvil o usa «Grabar con la cámara».' : 'No se pudo abrir la cámara: revisa el permiso de cámara y micrófono en el navegador.'); return; }
     hint(''); S.yt = null; hideYt();
   }
+  $('bmode').value = 'inicio';
   S.busy = true; L.on = true; L.mode = mode; L.stream = stream; L.frames = []; L.chunks = []; L.audio = []; L.words = [];
   const btn = tab ? $('ytGo') : $('live');
   btn.classList.add('on'); btn.textContent = '■ Detener y analizar'; $('go').disabled = true;
@@ -370,16 +374,16 @@ function parseTx() {
 }
 
 function compute() {
-  S.base = +$('base').value || 20; S.thr = +$('thr').value || 2;
+  S.base = +$('base').value || 20; S.thr = +$('thr').value || 2; S.global = $('bmode').value === 'todo';
   if (S.demo) { demo(); }
   else {
     const words = parseTx(), o = { duration: S.dur, base: S.base, face: S.face, audio: S.audio, words };
-    const sc = NV.score(NV.windowize({ ...o, W: 2 }), { base: S.base });
-    S.msgs = NV.judge(NV.addLatency(NV.measure({ ...o, segs: NV.segments(S.audio, S.dur) })), sc, { base: S.base, thr: S.thr });
+    const sc = NV.score(NV.windowize({ ...o, W: 2 }), { base: S.base, global: S.global });
+    S.msgs = NV.judge(NV.addLatency(NV.measure({ ...o, segs: NV.segments(S.audio, S.dur) })), sc, { base: S.base, thr: S.thr, global: S.global });
   }
   render();
 }
-for (const id of ['base', 'thr']) $(id).addEventListener('change', () => { compute(); save(); });
+for (const id of ['base', 'thr', 'bmode']) $(id).addEventListener('change', () => { compute(); save(); });
 
 // ---------- demo ----------
 function demo() {
@@ -412,7 +416,7 @@ function render() {
   $('nTxt').textContent = al === 1 ? 'alarma de potencial desviación' : 'alarmas de potencial desviación';
   $('cA').textContent = al; $('cT').textContent = n('atencion'); $('cN').textContent = n('normal');
   const judged = ms.filter(m => m.status !== 'base').length;
-  $('meta').textContent = `${judged} mensajes analizados en ${fmt(S.dur)} · línea base 0:00–${fmt(S.base)}` + (S.notes.length ? ' · ' + S.notes.join(' ') : '');
+  $('meta').textContent = `${judged} mensajes analizados en ${fmt(S.dur)} · ${S.global ? 'referencia: su comportamiento habitual en todo el vídeo' : 'línea base 0:00–' + fmt(S.base)}` + (S.notes.length ? ' · ' + S.notes.join(' ') : '');
   const X = t => (t / S.dur * 100).toFixed(2) + '%';
   $('tl').innerHTML = `<div class="bl" style="width:${X(S.base)}"></div>` + ms.map((m, i) => `<i data-i="${i}" title="${fmt(m.t0)} · ${ST[m.status][1]}" style="left:${X(m.t0)};width:calc(${X(m.t1 - m.t0)} - 1px);--c:${ST[m.status][0]}"></i>`).join('') + '<div class="cur" id="cur"></div>';
   $('axis').innerHTML = [0, 1, 2, 3, 4].map(k => `<span>${fmt(S.dur * k / 4)}</span>`).join('');
@@ -481,8 +485,8 @@ $('copy').addEventListener('click', () => {
 });
 
 // ---------- estado ----------
-function save() { try { window.claude?.hot?.snapshot?.(() => ({ tx: $('tx').value, base: $('base').value, thr: $('thr').value })); } catch (e) {} }
-function start(d) { d = d || {}; if (d.tx) { $('tx').value = d.tx; $('wordsBox').open = true; } if (d.base) $('base').value = d.base; if (d.thr) $('thr').value = d.thr; compute(); save(); }
+function save() { try { window.claude?.hot?.snapshot?.(() => ({ tx: $('tx').value, base: $('base').value, thr: $('thr').value, bmode: $('bmode').value })); } catch (e) {} }
+function start(d) { d = d || {}; if (d.tx) { $('tx').value = d.tx; $('wordsBox').open = true; } if (d.base) $('base').value = d.base; if (d.thr) $('thr').value = d.thr; if (d.bmode) $('bmode').value = d.bmode; compute(); save(); }
 $('ghOff').hidden = !getTok();
 window.claude?.hot?.ready ? window.claude.hot.ready(start) : start(window.claude?.hot?.data ?? {});
 if ('serviceWorker' in navigator && !window.claude) {

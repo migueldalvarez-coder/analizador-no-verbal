@@ -67,7 +67,7 @@ button:disabled{opacity:.45;cursor:default}
 .go{width:100%;justify-content:center;margin-top:8px;background:var(--ink);color:var(--panel)}
 details.set{margin-top:10px;font-size:14px;color:var(--mute)}
 details.set summary{cursor:pointer;min-height:32px;display:flex;align-items:center}
-.set .g{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:6px}
+.set .g{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;margin-top:6px}
 .set label{display:grid;gap:4px}
 select,input[type=number]{font:16px Inter,sans-serif;min-height:44px;border:1.5px solid var(--line);border-radius:6px;background:var(--panel);color:var(--ink);padding:0 8px;width:100%}
 .prog{margin-top:10px;font-size:13px;color:var(--mute)}
@@ -110,6 +110,7 @@ select,input[type=number]{font:16px Inter,sans-serif;min-height:44px;border:1.5p
     <button class="go" id="go" disabled hidden>Analizar vídeo</button>
     <div class="prog" id="prog" hidden><div class="bar"><i id="pBar"></i></div><span id="pTxt"></span> <button id="stop" style="min-height:30px;padding:0 10px;font-size:13px;margin-left:6px">Detener</button></div>
     <details class="set"><summary>Ajustes</summary><div class="g">
+      <label>Referencia<select id="bmode"><option value="inicio">Primeros segundos</option><option value="todo">Todo el vídeo</option></select></label>
       <label>Línea base (s)<input type="number" id="base" min="5" max="120" step="5" value="20"></label>
       <label>Sensibilidad<select id="thr"><option value="1.5">Alta</option><option value="2" selected>Media</option><option value="2.5">Baja</option></select></label>
     </div><button id="ghOff" hidden style="margin-top:8px">Desconectar GitHub</button></details>
