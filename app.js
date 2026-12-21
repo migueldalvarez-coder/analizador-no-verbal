@@ -150,8 +150,8 @@ const SETUP = `<b>Conexión con tu GitHub (solo una vez).</b> El vídeo se anali
 <p style="margin:6px 0 0;font-size:13px">Se guarda solo en este dispositivo y solo da acceso a este repositorio.</p>`;
 $('ytMsg').addEventListener('click', e => {
   if (e.target.id !== 'ghSave') return;
-  const t = ($('ghTok').value || '').trim();
-  if (!/^(github_pat_|ghp_)\w{20,}$/.test(t)) { $('ghTok').focus(); $('ghTok').placeholder = 'Pega el token completo (empieza por github_pat_)'; $('ghTok').value = ''; return; }
+  const t = ($('ghTok').value || '').replace(/\s+/g, '');
+  if (!/^(github_pat_|ghp_)\w{20,}$/.test(t)) { let w = $('tokWarn'); if (!w) { w = document.createElement('p'); w.id = 'tokWarn'; w.style.cssText = 'margin:6px 0 0;color:var(--red);font-weight:600'; $('ghSave').parentNode.after(w); } w.textContent = t ? 'Eso no parece un token de GitHub: debe empezar por github_pat_ (cópialo entero).' : 'Pega primero el token.'; $('ghTok').focus(); return; }
   setTok(t); cloudAnalyze();
 });
 $('ghOff').addEventListener('click', () => { setTok(''); ytMsg('Conexión con GitHub eliminada de este dispositivo.'); });
@@ -166,13 +166,15 @@ async function cloudAnalyze() {
   CL.on = true; S.busy = true; keepAwake(true);
   $('ytGo').disabled = true; $('ytGo').textContent = 'Analizando en el servidor…';
   const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 6), t0 = Date.now();
-  const status = (txt, p) => { ytMsg(`<b>${txt}</b><br><span style="font-size:13px">Puedes dejar la app abierta; suele tardar entre 2 y 6 minutos.</span>`); prog(p, txt); };
+  const status = (txt, p) => { ytMsg(`<b>${txt}</b> <span style="font-size:13px">(${Math.round((Date.now() - t0) / 1000)} s)</span><br><span style="font-size:13px">Puedes dejar la app abierta; suele tardar entre 2 y 6 minutos.</span>`); prog(p, txt); };
   try {
     status('Enviando el vídeo al servidor…', 0.02);
-    const d = await gh('/actions/workflows/analizar.yml/dispatches', { method: 'POST', body: JSON.stringify({ ref: 'main', inputs: { url, id } }) });
+    let d;
+    try { d = await Promise.race([gh('/actions/workflows/analizar.yml/dispatches', { method: 'POST', body: JSON.stringify({ ref: 'main', inputs: { url, id } }) }), sleep(25000).then(() => { throw new Error('timeout'); })]); }
+    catch (err) { throw new Error(err.message === 'timeout' ? 'GitHub no responde. Revisa la conexión e inténtalo de nuevo.' : 'No se pudo contactar con GitHub (' + (err.message || 'error de red') + ').'); }
     if (d.status === 401) { setTok(''); throw new Error('El token no es válido o ha caducado. Vuelve a pulsar el botón para pegar uno nuevo.'); }
     if (d.status === 403 || d.status === 404) throw new Error('El token no tiene permiso de Actions (lectura y escritura) sobre analizador-no-verbal.');
-    if (!d.ok) throw new Error('GitHub respondió ' + d.status + '.');
+    if (!d.ok) { let m = ''; try { m = (await d.json()).message || ''; } catch (e) {} throw new Error('GitHub respondió ' + d.status + (m ? ': ' + m : '') + '.'); }
     let runId = null, res = null;
     while (Date.now() - t0 < 35 * 60e3) {
       await sleep(6000);
@@ -180,7 +182,7 @@ async function cloudAnalyze() {
       if (!runId) {
         const rr = await gh('/actions/runs?event=workflow_dispatch&per_page=10');
         if (rr.ok) { const run = (await rr.json()).workflow_runs.find(x => x.display_title === 'Análisis ' + id); if (run) runId = run.id; }
-        if (!runId) { status('En cola en el servidor…', 0.04); continue; }
+        if (!runId) { if (mins > 2) throw new Error('GitHub aceptó la petición pero el servidor no ha arrancado. Comprueba en github.com que Actions está activado en el repositorio analizador-no-verbal.'); status('En cola en el servidor…', 0.04); continue; }
       }
       const jr = await gh(`/actions/runs/${runId}/jobs`);
       let stepName = '', done = false;
