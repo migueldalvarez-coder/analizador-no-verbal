@@ -1,6 +1,6 @@
 // Caché: el código se pide siempre primero a la red (para recibir las actualizaciones)
 // y solo se usa la copia guardada sin conexión; el modelo facial y los iconos, desde la caché.
-const V = 'analizador-v6';
+const V = 'analizador-v7';
 const FILES = ['./', 'index.html', 'app.js', 'analysis.js', 'manifest.webmanifest', 'icon-180.png', 'icon-192.png', 'icon-512.png',
   'mp/shim.js', 'mp/bin.js', 'mp/face_mesh.js', 'mp/face_mesh_solution_packed_assets_loader.js',
   'mp/face_mesh_solution_simd_wasm_bin.js', 'mp/face_mesh_solution_simd_wasm_bin.wasm'];

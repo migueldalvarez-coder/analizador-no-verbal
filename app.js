@@ -20,8 +20,8 @@ function onFile(e) {
   S.file = f; S.url = URL.createObjectURL(f); vid.srcObject = null; vid.src = S.url; vid.muted = true;
   $('msg').hidden = true; $('go').hidden = false; $('go').disabled = true; $('go').textContent = 'Cargando vídeo…'; e.target.value = '';
 }
-$('fRec').addEventListener('change', e => { hideYt(); onFile(e); });
-$('fUp').addEventListener('change', e => { hideYt(); onFile(e); });
+$('fRec').addEventListener('change', e => { S.yt = null; hideYt(); onFile(e); });
+$('fUp').addEventListener('change', e => { S.yt = null; hideYt(); onFile(e); });
 vid.addEventListener('loadedmetadata', async () => {
   if (!S.file) return;
   let d = vid.duration;
@@ -117,7 +117,7 @@ let wake = null;
 async function keepAwake(on) { try { if (on && navigator.wakeLock) wake = await navigator.wakeLock.request('screen'); else if (!on && wake) { await wake.release(); wake = null; } } catch (e) {} }
 function hint(t) { $('liveHint').hidden = !t; $('liveHint').textContent = t || ''; }
 $('live').addEventListener('click', () => { if (L.on) stopLive(); else startLive('cam'); });
-$('ytGo').addEventListener('click', () => { if (!CAN_TAB) { ytMsg($('ytMsg').hidden ? MOBILE_STEPS : ''); return; } if (L.on) stopLive(); else startLive('tab'); });
+$('ytGo').addEventListener('click', () => { if (CL.on) return; if (!getTok()) { ytMsg(SETUP); return; } cloudAnalyze(); });
 
 // ---------- YouTube ----------
 const YT_RE = /(?:youtu\.be\/|youtube(?:-nocookie)?\.com\/(?:watch\?(?:.*&)?v=|shorts\/|embed\/|live\/))([\w-]{11})/;
@@ -134,7 +134,87 @@ function loadYtApi() {
 const CAN_TAB = !!(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia);
 function ytMsg(html) { $('ytMsg').hidden = !html; $('ytMsg').innerHTML = html || ''; }
 function hideYt() { $('ytBox').hidden = true; $('ytGo').hidden = true; ytMsg(''); vid.hidden = false; try { ytPlayer && ytPlayer.pauseVideo(); } catch (e) {} }
-const MOBILE_STEPS = '<b>En el móvil, YouTube no deja que otra app lea su vídeo.</b> Hazlo así:<ol><li>Abre los ajustes rápidos de Android (desliza desde arriba) y toca <b>Grabar pantalla</b>, con <b>sonido del dispositivo</b>.</li><li>Vuelve aquí, dale al play y deja que se vea el tramo que quieres analizar.</li><li>Para la grabación.</li><li>Pulsa <b>Subir vídeo</b> y elige esa grabación.</li></ol>';
+// ---------- análisis de YouTube en el servidor (GitHub Actions) ----------
+const GH = (() => { const o = location.hostname.endsWith('.github.io') ? location.hostname.split('.')[0] : 'migueldalvarez-coder'; const r = location.hostname.endsWith('.github.io') ? (location.pathname.split('/')[1] || 'analizador-no-verbal') : 'analizador-no-verbal'; return { o, r, api: `https://api.github.com/repos/${o}/${r}` }; })();
+const CL = { on: false };
+function getTok() { try { return localStorage.getItem('nv_gh') || ''; } catch (e) { return ''; } }
+function setTok(t) { try { if (t) localStorage.setItem('nv_gh', t); else localStorage.removeItem('nv_gh'); } catch (e) {} $('ghOff').hidden = !t; }
+const SETUP = `<b>Conexión con tu GitHub (solo una vez).</b> El vídeo se analiza en un servidor de tu cuenta de GitHub, así que la app necesita un permiso:
+<ol><li>Abre <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">github.com/settings/personal-access-tokens/new</a>.</li>
+<li>Nombre: <b>Analizador</b>. Caducidad: la que quieras (por ejemplo, 1 año).</li>
+<li>En <b>Repository access</b>, elige <b>Only select repositories</b> y marca <b>analizador-no-verbal</b>.</li>
+<li>En <b>Permissions → Repository</b>, pon <b>Actions: Read and write</b> y <b>Contents: Read and write</b>.</li>
+<li>Pulsa <b>Generate token</b>, cópialo y pégalo aquí:</li></ol>
+<div class="ytf"><input id="ghTok" type="password" autocomplete="off" placeholder="github_pat_…" aria-label="Token de GitHub"><button id="ghSave" class="primary">Guardar y analizar</button></div>
+<p style="margin:6px 0 0;font-size:13px">Se guarda solo en este dispositivo y solo da acceso a este repositorio.</p>`;
+$('ytMsg').addEventListener('click', e => {
+  if (e.target.id !== 'ghSave') return;
+  const t = ($('ghTok').value || '').trim();
+  if (!/^(github_pat_|ghp_)\w{20,}$/.test(t)) { $('ghTok').focus(); $('ghTok').placeholder = 'Pega el token completo (empieza por github_pat_)'; $('ghTok').value = ''; return; }
+  setTok(t); cloudAnalyze();
+});
+$('ghOff').addEventListener('click', () => { setTok(''); ytMsg('Conexión con GitHub eliminada de este dispositivo.'); });
+const gh = (path, opt = {}) => fetch(GH.api + path, { ...opt, headers: { Authorization: 'Bearer ' + getTok(), Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28', ...(opt.headers || {}) }, cache: 'no-store' });
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const STEP_TXT = { 'Preparar': 'Preparando el servidor', 'Descargar el vídeo': 'Descargando el vídeo de YouTube', 'Extraer cara y cuerpo': 'Analizando cara y cuerpo fotograma a fotograma', 'Extraer audio': 'Extrayendo la voz', 'Calcular indicadores': 'Calculando indicadores', 'Entregar el resultado': 'Enviando el resultado' };
+
+async function cloudAnalyze() {
+  const url = $('ytUrl').value.trim();
+  if (!YT_RE.test(url)) { ytMsg('Pega primero un enlace de YouTube válido.'); return; }
+  if (S.busy || L.on) return;
+  CL.on = true; S.busy = true; keepAwake(true);
+  $('ytGo').disabled = true; $('ytGo').textContent = 'Analizando en el servidor…';
+  const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 6), t0 = Date.now();
+  const status = (txt, p) => { ytMsg(`<b>${txt}</b><br><span style="font-size:13px">Puedes dejar la app abierta; suele tardar entre 2 y 6 minutos.</span>`); prog(p, txt); };
+  try {
+    status('Enviando el vídeo al servidor…', 0.02);
+    const d = await gh('/actions/workflows/analizar.yml/dispatches', { method: 'POST', body: JSON.stringify({ ref: 'main', inputs: { url, id } }) });
+    if (d.status === 401) { setTok(''); throw new Error('El token no es válido o ha caducado. Vuelve a pulsar el botón para pegar uno nuevo.'); }
+    if (d.status === 403 || d.status === 404) throw new Error('El token no tiene permiso de Actions (lectura y escritura) sobre analizador-no-verbal.');
+    if (!d.ok) throw new Error('GitHub respondió ' + d.status + '.');
+    let runId = null, res = null;
+    while (Date.now() - t0 < 35 * 60e3) {
+      await sleep(6000);
+      const mins = (Date.now() - t0) / 60e3;
+      if (!runId) {
+        const rr = await gh('/actions/runs?event=workflow_dispatch&per_page=10');
+        if (rr.ok) { const run = (await rr.json()).workflow_runs.find(x => x.display_title === 'Análisis ' + id); if (run) runId = run.id; }
+        if (!runId) { status('En cola en el servidor…', 0.04); continue; }
+      }
+      const jr = await gh(`/actions/runs/${runId}/jobs`);
+      let stepName = '', done = false;
+      if (jr.ok) {
+        const job = (await jr.json()).jobs[0];
+        if (job) { const st = job.steps || []; const cur = st.find(s => s.status === 'in_progress'); stepName = cur ? cur.name : ''; done = job.status === 'completed'; }
+      }
+      const ord = Object.keys(STEP_TXT), k = Math.max(0, ord.indexOf(stepName));
+      status((STEP_TXT[stepName] || 'Trabajando') + '… ' + Math.floor(mins) + ' min', 0.05 + 0.85 * (k + 0.5) / ord.length);
+      if (!done) continue;
+      const fr = await gh(`/contents/r/${id}.json?ref=resultados`, { headers: { Accept: 'application/vnd.github.raw+json' } });
+      if (fr.ok) { res = await fr.json(); if (res.id === id) break; res = null; }
+      if (done) { await sleep(3000); const f2 = await gh(`/contents/r/${id}.json?ref=resultados`, { headers: { Accept: 'application/vnd.github.raw+json' } }); if (f2.ok) { res = await f2.json(); if (res.id === id) break; } throw new Error('El servidor terminó sin resultado. Prueba otra vez.'); }
+    }
+    if (!res) throw new Error('El análisis está tardando demasiado. Prueba con un vídeo más corto.');
+    gh('/git/refs/heads/resultados', { method: 'DELETE' }).catch(() => {}); // no dejar el resultado en GitHub
+    if (res.error) throw new Error(/Sign in|bot/i.test(res.error) ? 'YouTube ha bloqueado la descarga desde el servidor esta vez. Prueba de nuevo en un rato o con otro vídeo.' : res.error);
+    loadCloud(res);
+    ytMsg(`<b>Análisis listo${res.title ? ': ' + esc(res.title) : ''}.</b> Toca «Ver» en cualquier alarma para ir a ese momento del vídeo.`);
+  } catch (e) {
+    ytMsg('<b>No se pudo analizar.</b> ' + esc(e && e.message || e));
+  } finally {
+    CL.on = false; S.busy = false; keepAwake(false); $('prog').hidden = true;
+    $('ytGo').disabled = false; $('ytGo').textContent = '● Analizar este vídeo';
+  }
+}
+function loadCloud(r) {
+  S.face = r.face && r.face.frames.length ? r.face : null; S.audio = r.audio; S.dur = r.duration; S.file = null;
+  if (S.url) { URL.revokeObjectURL(S.url); S.url = null; }
+  S.yt = r.videoId; S.notes = [];
+  if (S.face && S.face.detected < 0.5 && S.face.body < 0.5) S.notes.push(`Cara visible en el ${Math.round(S.face.detected * 100)} % y cuerpo en el ${Math.round(S.face.body * 100)} % del vídeo: cambios de plano o varias personas.`);
+  if (r.transcript) { $('tx').value = r.transcript; $('wordsBox').open = true; save(); }
+  S.demo = false; compute();
+  $('secList').scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
 $('ytForm').addEventListener('submit', async e => {
   e.preventDefault();
   const m = $('ytUrl').value.trim().match(YT_RE);
@@ -148,7 +228,7 @@ $('ytForm').addEventListener('submit', async e => {
   if (ytPlayer) ytPlayer.cueVideoById(m[1]);
   else ytPlayer = new YT.Player('ytp', { videoId: m[1], playerVars: { playsinline: 1, rel: 0, modestbranding: 1 }, events: { onStateChange: ev => { if (ev.data === 0 && L.on && L.mode === 'tab') stopLive(); } } });
   $('ytGo').hidden = false;
-  $('ytGo').textContent = CAN_TAB ? '● Analizar este vídeo de YouTube' : 'Cómo analizarlo en el móvil';
+  $('ytGo').textContent = '● Analizar este vídeo';
   ytMsg('');
 });
 
@@ -169,7 +249,7 @@ async function startLive(mode) {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { hint('Este navegador no da acceso a la cámara. Usa «Grabar con la cámara».'); return; }
     try { stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } }, audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } }); }
     catch (e) { hint(window.claude ? 'Dentro de Claude la cámara en directo está bloqueada: abre la app instalada en el móvil o usa «Grabar con la cámara».' : 'No se pudo abrir la cámara: revisa el permiso de cámara y micrófono en el navegador.'); return; }
-    hint(''); hideYt();
+    hint(''); S.yt = null; hideYt();
   }
   S.busy = true; L.on = true; L.mode = mode; L.stream = stream; L.frames = []; L.chunks = []; L.audio = []; L.words = [];
   const btn = tab ? $('ytGo') : $('live');
@@ -225,7 +305,7 @@ async function startLive(mode) {
 async function stopLive() {
   if (!L.on) return;
   L.on = false; clearInterval(L.timer); $('rec').hidden = true;
-  for (const [b, t] of [['live', '● Cámara en directo'], ['ytGo', '● Analizar este vídeo de YouTube']]) { $(b).classList.remove('on'); $(b).textContent = t; }
+  for (const [b, t] of [['live', '● Cámara en directo'], ['ytGo', '● Analizar este vídeo']]) { $(b).classList.remove('on'); $(b).textContent = t; }
   const dur = L.now();
   try { L.speech && L.speech.stop(); } catch (e) {}
   if (L.rec && L.rec.state !== 'inactive') await new Promise(r => { L.rec.onstop = r; try { L.rec.stop(); } catch (e) { r(); } setTimeout(r, 3000); });
@@ -355,11 +435,13 @@ function tech(m) { return `Desviación conjunta ${(m.sig || 0).toFixed(1)}σ · 
 $('showAll').addEventListener('change', renderList);
 $('list').addEventListener('click', e => {
   const b = e.target.closest('button[data-t]'); if (!b) return;
+  if (S.yt && ytPlayer) { $('msg').hidden = true; vid.hidden = true; $('ytBox').hidden = false; try { ytPlayer.seekTo(Math.max(0, +b.dataset.t - 0.5), true); ytPlayer.playVideo(); } catch (err) {} $('stage').scrollIntoView({ behavior: 'smooth', block: 'center' }); return; }
   vid.currentTime = Math.max(0, +b.dataset.t - 0.5); vid.muted = false;
   $('stage').scrollIntoView({ behavior: 'smooth', block: 'center' }); const p = vid.play(); if (p && p.catch) p.catch(() => {});
 });
 $('tl').addEventListener('click', e => {
   if (S.demo || S.busy) return; const r = $('tl').getBoundingClientRect();
+  if (S.yt && ytPlayer) { try { ytPlayer.seekTo((e.clientX - r.left) / r.width * S.dur, true); } catch (err) {} return; }
   vid.currentTime = (e.clientX - r.left) / r.width * S.dur;
 });
 vid.addEventListener('timeupdate', () => { const c = $('cur'); if (c && !S.demo) c.style.left = (vid.currentTime / S.dur * 100) + '%'; });
@@ -401,6 +483,7 @@ $('copy').addEventListener('click', () => {
 // ---------- estado ----------
 function save() { try { window.claude?.hot?.snapshot?.(() => ({ tx: $('tx').value, base: $('base').value, thr: $('thr').value })); } catch (e) {} }
 function start(d) { d = d || {}; if (d.tx) { $('tx').value = d.tx; $('wordsBox').open = true; } if (d.base) $('base').value = d.base; if (d.thr) $('thr').value = d.thr; compute(); save(); }
+$('ghOff').hidden = !getTok();
 window.claude?.hot?.ready ? window.claude.hot.ready(start) : start(window.claude?.hot?.data ?? {});
 if ('serviceWorker' in navigator && !window.claude) {
   const had = !!navigator.serviceWorker.controller; let reloaded = false;

@@ -1,0 +1,67 @@
+name: Analizar YouTube
+run-name: Análisis ${{ inputs.id }}
+on:
+  workflow_dispatch:
+    inputs:
+      url:
+        description: Enlace de YouTube
+        required: true
+        type: string
+      id:
+        description: Identificador de la petición
+        required: true
+        type: string
+permissions:
+  contents: write
+jobs:
+  analizar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      URL: ${{ inputs.url }}
+      RID: ${{ inputs.id }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Preparar
+        run: |
+          [[ "$RID" =~ ^[A-Za-z0-9_-]{4,40}$ ]] || { echo "id no válido"; exit 1; }
+          which ffmpeg || (sudo apt-get update -q && sudo apt-get install -y -q ffmpeg)
+          pip install -q -U yt-dlp "mediapipe==0.10.14" "opencv-python-headless==4.10.0.84" "numpy<2"
+          mkdir -p work
+      - name: Descargar el vídeo
+        run: |
+          yt-dlp --no-playlist --match-filter "duration<=900" \
+            -f "bv*[height<=720][ext=mp4]+ba[ext=m4a]/b[height<=720][ext=mp4]/b[height<=720]/b" \
+            --merge-output-format mp4 --write-auto-subs --write-subs --sub-langs "es.*,es,en.*,en" --sub-format vtt \
+            --print-to-file "%(id)s|%(title)s|%(duration)s" work/meta.txt \
+            -o "work/v.%(ext)s" -- "$URL" 2> >(tee work/err.txt >&2)
+          ls work/v.mp4 >/dev/null 2>&1 || { echo "Vídeo no disponible o de más de 15 minutos" >> work/err.txt; exit 1; }
+      - name: Extraer cara y cuerpo
+        run: python tools/extraer.py work/v.mp4 work/marcas.ndjson
+      - name: Extraer audio
+        run: ffmpeg -loglevel error -i work/v.mp4 -vn -ac 1 -ar 16000 -f f32le work/audio.raw || true
+      - name: Calcular indicadores
+        run: node tools/procesar.mjs work work/resultado.json "$RID"
+      - name: Avisar del error
+        if: failure()
+        run: |
+          mkdir -p work
+          msg=$(grep -h -m1 -E "ERROR|Sign in|not available|private|más de 15" work/err.txt 2>/dev/null | head -c 300)
+          node -e 'const fs=require("fs");fs.writeFileSync("work/resultado.json",JSON.stringify({id:process.argv[1],error:process.argv[2]||"No se pudo analizar el vídeo."}))' "$RID" "$msg"
+      - name: Entregar el resultado
+        if: always()
+        run: |
+          [ -f work/resultado.json ] || exit 0
+          cp work/resultado.json /tmp/resultado.json
+          cd "$(mktemp -d)"
+          git init -q -b resultados
+          git config user.name "analizador" && git config user.email "analizador@users.noreply.github.com"
+          mkdir r && cp /tmp/resultado.json "r/$RID.json"
+          git add r && git commit -qm "Resultado $RID"
+          git push -q -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" resultados

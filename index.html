@@ -58,6 +58,7 @@ button:disabled{opacity:.45;cursor:default}
 .mirror video,.mirror canvas{transform:scaleX(-1)}
 .ytbox{position:absolute;inset:0;background:#000}.ytbox iframe,.ytbox #ytp{width:100%;height:100%;border:0;display:block}
 .ytmsg{margin-top:8px;background:var(--base);border-left:5px solid var(--red);border-radius:6px;padding:10px 12px;font-size:15px}
+.ytmsg a{color:inherit;font-weight:600}.ytmsg .ytf{margin-top:8px}
 .ytmsg ol{margin:6px 0 0;padding-left:20px;display:grid;gap:4px}
 .ytf{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;margin-top:8px}
 .ytf input{font:16px Inter,sans-serif;min-height:44px;border:1.5px solid var(--line);border-radius:6px;background:var(--panel);color:var(--ink);padding:0 10px}
@@ -104,14 +105,14 @@ select,input[type=number]{font:16px Inter,sans-serif;min-height:44px;border:1.5p
       <label class="btn" for="fUp">Subir vídeo</label><input type="file" id="fUp" accept="video/*" hidden>
     </div>
     <form class="ytf" id="ytForm"><input id="ytUrl" type="text" inputmode="url" enterkeyhint="go" placeholder="Enlace de YouTube" autocomplete="off" aria-label="Enlace de YouTube"><button>Cargar</button></form>
-    <button class="live primary" id="ytGo" hidden>● Analizar este vídeo de YouTube</button>
+    <button class="live primary" id="ytGo" hidden>● Analizar este vídeo</button>
     <div class="ytmsg" id="ytMsg" hidden></div>
     <button class="go" id="go" disabled hidden>Analizar vídeo</button>
     <div class="prog" id="prog" hidden><div class="bar"><i id="pBar"></i></div><span id="pTxt"></span> <button id="stop" style="min-height:30px;padding:0 10px;font-size:13px;margin-left:6px">Detener</button></div>
     <details class="set"><summary>Ajustes</summary><div class="g">
       <label>Línea base (s)<input type="number" id="base" min="5" max="120" step="5" value="20"></label>
       <label>Sensibilidad<select id="thr"><option value="1.5">Alta</option><option value="2" selected>Media</option><option value="2.5">Baja</option></select></label>
-    </div></details>
+    </div><button id="ghOff" hidden style="margin-top:8px">Desconectar GitHub</button></details>
   </section>
 
   <section class="panel">
