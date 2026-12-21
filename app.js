@@ -2,8 +2,8 @@
 {
 const $ = id => document.getElementById(id);
 const vid = $('vid'), ov = $('ov');
-const MOD = { cara: 'var(--cara)', voz: 'var(--voz)', texto: 'var(--texto)' };
-const MODNAME = { cara: 'Cara', voz: 'Voz', texto: 'Palabras' };
+const MOD = { cara: 'var(--cara)', cuerpo: 'var(--cuerpo)', voz: 'var(--voz)', texto: 'var(--texto)' };
+const MODNAME = { cara: 'Cara', cuerpo: 'Cuerpo', voz: 'Voz', texto: 'Palabras' };
 const ST = { alarma: ['var(--red)', 'ALARMA · potencial desviación'], atencion: ['var(--amber)', 'ATENCIÓN'], normal: ['var(--ok)', 'Normal'], base: ['var(--line)', 'Línea base'] };
 const S = { file: null, url: null, dur: 0, face: null, audio: null, msgs: [], demo: true, base: 20, thr: 2, busy: false, stop: false, notes: [] };
 
@@ -38,25 +38,54 @@ vid.addEventListener('loadedmetadata', async () => {
 vid.addEventListener('error', () => { if (S.file) { $('go').textContent = 'Este formato no se puede reproducir aquí'; $('go').disabled = true; } });
 
 // ---------- MediaPipe ----------
-let fmP = null, lastLm = null;
+let fmP = null, lastLm = null, lastPose = null;
+// Fuera de Claude se usa MediaPipe Holistic (cara + cuerpo + manos); dentro de Claude, Face Mesh (solo cara)
+const HOLISTIC = !window.claude;
+function loadScript(src) { return new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = () => rej(new Error('No se cargó ' + src)); document.head.append(s); }); }
 function getFM() {
   if (fmP) return fmP;
   fmP = (async () => {
-    if (!window.FaceMesh) throw new Error('No se cargó MediaPipe');
-    if (!window.__MPB) await new Promise((res, rej) => { const s = document.createElement('script'); s.src = 'mp/bin.js'; s.onload = res; s.onerror = () => rej(new Error('No se cargó el modelo')); document.head.append(s); });
-    const fm = new FaceMesh({ locateFile: f => 'mp/' + f });
-    fm.setOptions({ maxNumFaces: 1, refineLandmarks: true, minDetectionConfidence: 0.5, minTrackingConfidence: 0.5 });
-    fm.onResults(r => { lastLm = (r.multiFaceLandmarks && r.multiFaceLandmarks[0]) || null; drawOverlay(lastLm); });
-    await fm.initialize();
-    return fm;
+    let m;
+    if (HOLISTIC) {
+      if (!window.Holistic) await loadScript('mp/holistic.js');
+      m = new Holistic({ locateFile: f => 'mp/' + f });
+      m.setOptions({ modelComplexity: coarse ? 0 : 1, smoothLandmarks: true, enableSegmentation: false, refineFaceLandmarks: true, minDetectionConfidence: 0.5, minTrackingConfidence: 0.5 });
+      m.onResults(r => { lastLm = r.faceLandmarks || null; lastPose = r.poseLandmarks || null; drawOverlay(lastLm, lastPose); });
+    } else {
+      if (!window.FaceMesh) throw new Error('No se cargó MediaPipe');
+      if (!window.__MPB) await loadScript('mp/bin.js');
+      m = new FaceMesh({ locateFile: f => 'mp/' + f });
+      m.setOptions({ maxNumFaces: 1, refineLandmarks: true, minDetectionConfidence: 0.5, minTrackingConfidence: 0.5 });
+      m.onResults(r => { lastLm = (r.multiFaceLandmarks && r.multiFaceLandmarks[0]) || null; lastPose = null; drawOverlay(lastLm, null); });
+    }
+    await m.initialize();
+    return m;
   })();
   fmP.catch(() => { fmP = null; });
   return fmP;
 }
-function drawOverlay(lm) {
+// Lee un fotograma: rasgos de la cara y del cuerpo
+async function readFrame(m, el, t) {
+  lastLm = null; lastPose = null;
+  try { await m.send({ image: el }); } catch (e) {}
+  const w = el.videoWidth, h = el.videoHeight;
+  const f = lastLm ? Object.assign(NV.faceFeatures(lastLm, w, h), { ok: true }) : { ok: false };
+  f.t = t;
+  const b = lastPose ? NV.bodyFeatures(lastPose, w, h) : null; if (b) Object.assign(f, b);
+  return f;
+}
+const BONES = [[11, 12], [11, 13], [13, 15], [12, 14], [14, 16], [11, 23], [12, 24], [23, 24]];
+function drawOverlay(lm, pose) {
   const c = ov.getContext('2d'), w = ov.width, h = ov.height;
-  c.clearRect(0, 0, w, h); if (!lm) return;
+  c.clearRect(0, 0, w, h); if (!lm && !pose) return;
   const r = Math.max(1, w / 400);
+  if (pose) {
+    c.strokeStyle = 'rgba(255,255,255,.75)'; c.lineWidth = r * 1.5; c.beginPath();
+    for (const [a, b] of BONES) { const p = pose[a], q = pose[b]; if (p && q && (p.visibility ?? 1) > 0.5 && (q.visibility ?? 1) > 0.5) { c.moveTo(p.x * w, p.y * h); c.lineTo(q.x * w, q.y * h); } }
+    c.stroke(); c.fillStyle = '#e8251a';
+    for (const i of [11, 12, 15, 16]) { const p = pose[i]; if (p && (p.visibility ?? 1) > 0.5) { c.beginPath(); c.arc(p.x * w, p.y * h, r * 3, 0, 7); c.fill(); } }
+  }
+  if (!lm) return;
   c.fillStyle = 'rgba(255,255,255,.7)';
   for (let i = 0; i < 468; i += 2) { const p = lm[i]; c.fillRect(p.x * w - r / 2, p.y * h - r / 2, r, r); }
   c.fillStyle = '#e8251a';
@@ -88,7 +117,7 @@ let wake = null;
 async function keepAwake(on) { try { if (on && navigator.wakeLock) wake = await navigator.wakeLock.request('screen'); else if (!on && wake) { await wake.release(); wake = null; } } catch (e) {} }
 function hint(t) { $('liveHint').hidden = !t; $('liveHint').textContent = t || ''; }
 $('live').addEventListener('click', () => { if (L.on) stopLive(); else startLive('cam'); });
-$('ytGo').addEventListener('click', () => { if (L.on) stopLive(); else startLive('tab'); });
+$('ytGo').addEventListener('click', () => { if (!CAN_TAB) { ytMsg($('ytMsg').hidden ? MOBILE_STEPS : ''); return; } if (L.on) stopLive(); else startLive('tab'); });
 
 // ---------- YouTube ----------
 const YT_RE = /(?:youtu\.be\/|youtube(?:-nocookie)?\.com\/(?:watch\?(?:.*&)?v=|shorts\/|embed\/|live\/))([\w-]{11})/;
@@ -102,21 +131,25 @@ function loadYtApi() {
   });
   return ytApi;
 }
-function hideYt() { $('ytBox').hidden = true; $('ytGo').hidden = true; vid.hidden = false; try { ytPlayer && ytPlayer.pauseVideo(); } catch (e) {} }
+const CAN_TAB = !!(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia);
+function ytMsg(html) { $('ytMsg').hidden = !html; $('ytMsg').innerHTML = html || ''; }
+function hideYt() { $('ytBox').hidden = true; $('ytGo').hidden = true; ytMsg(''); vid.hidden = false; try { ytPlayer && ytPlayer.pauseVideo(); } catch (e) {} }
+const MOBILE_STEPS = '<b>En el móvil, YouTube no deja que otra app lea su vídeo.</b> Hazlo así:<ol><li>Abre los ajustes rápidos de Android (desliza desde arriba) y toca <b>Grabar pantalla</b>, con <b>sonido del dispositivo</b>.</li><li>Vuelve aquí, dale al play y deja que se vea el tramo que quieres analizar.</li><li>Para la grabación.</li><li>Pulsa <b>Subir vídeo</b> y elige esa grabación.</li></ol>';
 $('ytForm').addEventListener('submit', async e => {
   e.preventDefault();
   const m = $('ytUrl').value.trim().match(YT_RE);
-  if (!m) { hint('No reconozco ese enlace de YouTube. Pega uno del tipo youtube.com/watch?v=… o youtu.be/…'); return; }
-  if (window.claude) { hint('YouTube solo funciona en la app instalada (migueldalvarez-coder.github.io/analizador-no-verbal), no dentro de Claude.'); return; }
+  if (!m) { ytMsg('No reconozco ese enlace de YouTube. Pega uno del tipo youtube.com/watch?v=… o youtu.be/…'); return; }
+  if (window.claude) { ytMsg('YouTube solo funciona en la app instalada (migueldalvarez-coder.github.io/analizador-no-verbal), no dentro de Claude.'); $('ytGo').hidden = true; return; }
   if (L.on || S.busy) return;
   hint('');
-  try { await loadYtApi(); } catch (err) { hint('No se pudo cargar YouTube. Revisa la conexión.'); return; }
+  try { await loadYtApi(); } catch (err) { ytMsg('No se pudo cargar YouTube. Revisa la conexión.'); return; }
   $('msg').hidden = true; vid.hidden = true; $('ytBox').hidden = false; $('go').hidden = true;
   $('stage').style.aspectRatio = '16/9'; drawOverlay(null);
   if (ytPlayer) ytPlayer.cueVideoById(m[1]);
   else ytPlayer = new YT.Player('ytp', { videoId: m[1], playerVars: { playsinline: 1, rel: 0, modestbranding: 1 }, events: { onStateChange: ev => { if (ev.data === 0 && L.on && L.mode === 'tab') stopLive(); } } });
   $('ytGo').hidden = false;
-  if (!(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia)) hint('En el móvil el navegador no deja capturar YouTube. Graba la pantalla con la grabadora de Android (con sonido) mientras lo reproduces y súbelo con «Subir vídeo». En el ordenador sí funciona directo.');
+  $('ytGo').textContent = CAN_TAB ? '● Analizar este vídeo de YouTube' : 'Cómo analizarlo en el móvil';
+  ytMsg('');
 });
 
 async function startLive(mode) {
@@ -124,14 +157,14 @@ async function startLive(mode) {
   const tab = mode === 'tab';
   let stream;
   if (tab) {
-    if (!(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia)) { hint('Este navegador no permite capturar la pestaña. En el móvil, graba la pantalla con la grabadora de Android y usa «Subir vídeo».'); return; }
-    hint('Elige «Esta pestaña» y activa «Compartir también el audio de la pestaña».');
+    if (!CAN_TAB) { ytMsg(MOBILE_STEPS); return; }
+    ytMsg('En la ventana que se abre, elige <b>Esta pestaña</b> y activa <b>Compartir también el audio de la pestaña</b>.');
     try { stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 15 }, audio: true, preferCurrentTab: true, selfBrowserSurface: 'include', surfaceSwitching: 'exclude', systemAudio: 'include' }); }
-    catch (e) { hint('No se compartió la pestaña, así que no se puede analizar el vídeo.'); return; }
+    catch (e) { ytMsg('No se compartió la pestaña, así que no se puede analizar el vídeo. Vuelve a pulsar el botón y elige <b>Esta pestaña</b>.'); return; }
     const vt = stream.getVideoTracks()[0];
     if (window.CropTarget && vt.cropTo) { try { await vt.cropTo(await CropTarget.fromElement($('ytBox'))); } catch (e) {} }
     vt.addEventListener('ended', () => stopLive());
-    hint(stream.getAudioTracks().length ? '' : 'Sin audio de la pestaña: solo se analizará la cara. Para la voz, vuelve a empezar y marca «Compartir audio».');
+    ytMsg(stream.getAudioTracks().length ? '' : 'Sin audio de la pestaña: solo se analizarán cara y cuerpo. Para la voz, vuelve a empezar y marca <b>Compartir audio</b>.');
   } else {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { hint('Este navegador no da acceso a la cámara. Usa «Grabar con la cámara».'); return; }
     try { stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } }, audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } }); }
@@ -180,11 +213,11 @@ async function startLive(mode) {
   while (L.on && fm) {
     const t = now();
     if (t - last >= minDt && src.readyState >= 2) {
-      last = t; lastLm = null;
-      try { await fm.send({ image: src }); } catch (e) {}
+      last = t;
+      const f = await readFrame(fm, src, t);
       if (!L.on) break;
       if (tab) drawOverlay(null);
-      if (lastLm) { const f = NV.faceFeatures(lastLm, src.videoWidth, src.videoHeight); f.t = t; f.ok = true; L.frames.push(f); } else L.frames.push({ t, ok: false });
+      L.frames.push(f);
     } else await new Promise(r => requestAnimationFrame(r));
   }
 }
@@ -207,7 +240,7 @@ async function stopLive() {
     S.audio = n > L.rate ? await NV.analyzeAudio(mono, L.rate, p => prog(0.05 + 0.9 * p, 'Analizando la voz…')) : null;
     const pf = NV.processFace(L.frames); S.face = L.frames.length ? { frames: L.frames, ...pf } : null;
     S.dur = dur; S.notes = [];
-    if (S.face && pf.detected < 0.5) S.notes.push(`Cara detectada solo en el ${Math.round(pf.detected * 100)} % del tiempo: mejora luz o encuadre.`);
+    if (S.face && pf.detected < 0.5 && pf.body < 0.5) S.notes.push(`Cara detectada en el ${Math.round(pf.detected * 100)} % y cuerpo en el ${Math.round(pf.body * 100)} % del tiempo: mejora luz o encuadre.`);
     if (L.words.length) { $('tx').value = L.words.map(w => `[${fmt(w.t)}] ${w.text}`).join('\n'); $('wordsBox').open = true; save(); }
     if (L.mode === 'tab' && S.face && S.face.detected < 0.5) S.notes.push('Si el vídeo cambia de plano o enfoca a otras personas, la cara se pierde.');
     if (L.chunks.length) { S.url = URL.createObjectURL(new Blob(L.chunks, { type: L.chunks[0].type || 'video/webm' })); vid.src = S.url; }
@@ -227,7 +260,7 @@ $('go').addEventListener('click', async () => {
     prog(0, 'Extrayendo el audio…'); S.audio = null;
     try { const a = await decodeAudio(S.file); if (a) S.audio = await NV.analyzeAudio(a.mono, a.sr, p => prog(p * 0.15, 'Analizando la voz…')); }
     catch (e) { notes.push('No se pudo leer el audio.'); }
-    prog(0.15, 'Cargando el modelo facial…');
+    prog(0.15, 'Cargando el modelo de cara y cuerpo (la primera vez tarda)…');
     let fm = null; try { fm = await getFM(); } catch (e) { notes.push('No se pudo cargar el modelo facial en este navegador.'); }
     S.face = null;
     if (fm) {
@@ -235,14 +268,13 @@ $('go').addEventListener('click', async () => {
       const fps = coarse ? 10 : 12, total = Math.max(1, Math.floor(S.dur * fps)), frames = [];
       for (let i = 0; i <= total && !S.stop; i++) {
         const t = Math.min(S.dur - 0.01, i / fps);
-        await seek(t); lastLm = null;
-        try { await fm.send({ image: vid }); } catch (e) {}
-        if (lastLm) { const f = NV.faceFeatures(lastLm, vid.videoWidth, vid.videoHeight); f.t = t; f.ok = true; frames.push(f); } else frames.push({ t, ok: false });
-        if (i % 3 === 0) prog(0.15 + 0.85 * i / total, `Analizando la cara… ${fmt(t)} de ${fmt(S.dur)}`);
+        await seek(t);
+        frames.push(await readFrame(fm, vid, t));
+        if (i % 3 === 0) prog(0.15 + 0.85 * i / total, `Analizando cara y cuerpo… ${fmt(t)} de ${fmt(S.dur)}`);
       }
       if (S.stop) notes.push('Análisis detenido en ' + fmt(frames.length ? frames[frames.length - 1].t : 0) + '.');
       const pf = NV.processFace(frames); S.face = { frames, ...pf };
-      if (pf.detected < 0.5) notes.push(`Cara detectada solo en el ${Math.round(pf.detected * 100)} % del vídeo: mejora luz o encuadre.`);
+      if (pf.detected < 0.5 && pf.body < 0.5) notes.push(`Cara detectada en el ${Math.round(pf.detected * 100)} % y cuerpo en el ${Math.round(pf.body * 100)} % del vídeo: mejora luz o encuadre.`);
     }
     S.demo = false; S.notes = notes; compute(); vid.currentTime = 0;
     $('secList').scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -273,9 +305,9 @@ for (const id of ['base', 'thr']) $(id).addEventListener('change', () => { compu
 function demo() {
   let seed = 11; const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647 - 0.5; };
   S.dur = 96;
-  const means = { parpadeo: 17, mirada: 10, micro: 6, cabeza: 0.12, gestos: 0.05, labios: 0.11, asimetria: 0.012, cejas: 0.075, ceno: 0.21, tono: 7, variacion: 2.2, volumen: -28, pausas: 22, velocidad: 4.6, texto: 0.6 };
-  const sd = { parpadeo: 3, mirada: 6, micro: 3, cabeza: 0.03, gestos: 0.01, labios: 0.004, asimetria: 0.003, cejas: 0.004, ceno: 0.004, tono: 0.6, variacion: 0.4, volumen: 1.2, pausas: 6, velocidad: 0.4, texto: 0.5 };
-  const bumps = [[44, 50, { parpadeo: 3.1, mirada: 2.8, micro: 3, tono: 2.6, pausas: 2.9, labios: -2.5 }], [63, 67, { cejas: 2.3, volumen: 2.2 }], [72, 77, { gestos: -2.6, volumen: -2.4, velocidad: -2.8, texto: 3.5 }]];
+  const means = { cuerpo: 0.08, manos: 0.3, automano: 4, hombros: 0.55, parpadeo: 17, mirada: 10, micro: 6, cabeza: 0.12, gestos: 0.05, labios: 0.11, asimetria: 0.012, cejas: 0.075, ceno: 0.21, tono: 7, variacion: 2.2, volumen: -28, pausas: 22, velocidad: 4.6, texto: 0.6 };
+  const sd = { cuerpo: 0.02, manos: 0.08, automano: 4, hombros: 0.02, parpadeo: 3, mirada: 6, micro: 3, cabeza: 0.03, gestos: 0.01, labios: 0.004, asimetria: 0.003, cejas: 0.004, ceno: 0.004, tono: 0.6, variacion: 0.4, volumen: 1.2, pausas: 6, velocidad: 0.4, texto: 0.5 };
+  const bumps = [[44, 50, { automano: 3.2, parpadeo: 3.1, mirada: 2.8, micro: 3, tono: 2.6, pausas: 2.9, labios: -2.5 }], [63, 67, { cejas: 2.3, volumen: 2.2 }], [72, 77, { manos: -2.7, hombros: -2.4, gestos: -2.6, volumen: -2.4, velocidad: -2.8, texto: 3.5 }]];
   const gen = (a, b, k) => { let z = rnd() * 1.4; for (const [x, y, m] of bumps) if (a < y && b > x && m[k]) z = m[k] + rnd() * 0.3; return means[k] + z * sd[k]; };
   const wins = []; for (let t = 0; t < S.dur; t += 2) { const v = {}; for (const k in means) v[k] = gen(t, t + 2, k); wins.push({ t0: t, t1: t + 2, v }); }
   const sc = NV.score(wins, { base: S.base });

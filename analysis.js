@@ -48,16 +48,42 @@
     };
   };
 
+  // Rasgos corporales por fotograma (33 puntos de MediaPipe Pose, coordenadas normalizadas)
+  NV.bodyFeatures = function (pl, w, h) {
+    const ok = i => pl[i] && (pl[i].visibility == null || pl[i].visibility > 0.5);
+    if (!ok(11) || !ok(12)) return null;
+    const P = i => ({ x: pl[i].x * w, y: pl[i].y * h });
+    const l = P(11), r = P(12), sw = dist(l, r) || 1, mid = { x: (l.x + r.x) / 2, y: (l.y + r.y) / 2 };
+    const out = { bok: true, bx: mid.x / sw, by: mid.y / sw, sw };
+    if (ok(0)) { const n = P(0); out.shRel = (mid.y - n.y) / sw; }
+    const okH = i => pl[i] && (pl[i].visibility == null || pl[i].visibility > 0.65);
+    const hands = [[15, 17, 19, 21], [16, 18, 20, 22]].map(ix => ix.filter(okH).map(P));
+    out.wr = hands.map(hh => hh.length ? { x: mean(hh.map(p => p.x)) / sw, y: mean(hh.map(p => p.y)) / sw } : null);
+    if (ok(0)) {
+      const face = P(0), fr = sw * 0.42;
+      out.near = hands.some(hh => hh.some(p => dist(p, face) < fr)) ? 1 : 0;
+    }
+    return out;
+  };
+
   // Post-proceso de la serie de fotogramas: velocidades y parpadeos
   NV.processFace = function (frames) {
-    const ok = frames.filter(f => f.ok);
+    const ok = frames.filter(f => f.ok), warm = frames.length ? frames[0].t + 1 : 0; // el primer segundo el seguimiento se está estabilizando
     for (let i = 1; i < frames.length; i++) {
       const a = frames[i - 1], b = frames[i];
-      if (!a.ok || !b.ok) continue;
+      if (!a.ok || !b.ok || b.t < warm) continue;
       const dt = Math.max(1e-3, b.t - a.t);
       b.head = (Math.hypot(b.nx - a.nx, b.ny - a.ny) + Math.abs(b.yaw - a.yaw) + Math.abs(b.pitch - a.pitch) * 0.5) / dt;
       let s = 0; for (let k = 0; k < b.pts.length; k++) s += Math.hypot(b.pts[k][0] - a.pts[k][0], b.pts[k][1] - a.pts[k][1]);
       b.motion = s / b.pts.length / dt;
+    }
+    for (let i = 1; i < frames.length; i++) {
+      const a = frames[i - 1], b = frames[i];
+      if (!a.bok || !b.bok || b.t < warm) continue;
+      const dt = Math.max(1e-3, b.t - a.t);
+      b.bmove = Math.hypot(b.bx - a.bx, b.by - a.by) / dt;
+      const sp = [0, 1].filter(k => a.wr[k] && b.wr[k]).map(k => Math.hypot(b.wr[k].x - a.wr[k].x, b.wr[k].y - a.wr[k].y) / dt);
+      if (sp.length) b.hmove = Math.max(...sp);
     }
     const open = pct(ok.map(f => f.ear), 0.75) || 0.28;
     const thr = open * 0.72;
@@ -69,7 +95,7 @@
       }
       prev = f.ear;
     }
-    return { blinks, open, detected: frames.length ? ok.length / frames.length : 0 };
+    return { blinks, open, detected: frames.length ? ok.length / frames.length : 0, body: frames.length ? frames.filter(f => f.bok).length / frames.length : 0 };
   };
 
   // ---------- VOZ ----------
@@ -174,6 +200,10 @@
     { id: 'asimetria', mod: 'cara', name: 'Asimetría boca', unit: '', up: 'gesto de boca asimétrico', down: 'boca más simétrica', floor: 0.004 },
     { id: 'cejas', mod: 'cara', name: 'Cejas', unit: '', up: 'levanta las cejas', down: 'baja las cejas', floor: 0.004 },
     { id: 'ceno', mod: 'cara', name: 'Entrecejo', unit: '', up: 'entrecejo relajado', down: 'frunce el ceño', floor: 0.004 },
+    { id: 'cuerpo', mod: 'cuerpo', name: 'Mov. corporal', unit: '', up: 'mueve más el cuerpo', down: 'cuerpo más rígido', floor: 0.03 },
+    { id: 'manos', mod: 'cuerpo', name: 'Gesticulación', unit: '', up: 'gesticula más con las manos', down: 'gesticula menos (manos quietas)', floor: 0.06 },
+    { id: 'automano', mod: 'cuerpo', name: 'Mano a la cara', unit: '%', up: 'se toca la cara o la boca', down: 'deja de tocarse la cara', floor: 6 },
+    { id: 'hombros', mod: 'cuerpo', name: 'Hombros', unit: '', up: 'baja los hombros', down: 'sube o encoge los hombros', floor: 0.02 },
     { id: 'tono', mod: 'voz', name: 'Tono', unit: 'st', up: 'tono más agudo', down: 'tono más grave', floor: 0.8 },
     { id: 'variacion', mod: 'voz', name: 'Variación tono', unit: 'st', up: 'entonación más variable', down: 'entonación más plana', floor: 0.5 },
     { id: 'volumen', mod: 'voz', name: 'Volumen', unit: 'dB', up: 'habla más fuerte', down: 'habla más bajo', floor: 1.5 },
@@ -277,6 +307,15 @@
           // control de calidad: los rasgos de expresión solo con la cara de frente (|giro| < 0,35)
           const fq = ff.filter(f => Math.abs(f.yaw) < 0.35 && Math.abs(f.roll) < 25);
           if (fq.length >= 2) { v.labios = median(fq.map(f => f.lipThick)); v.asimetria = median(fq.map(f => f.asym)); v.cejas = median(fq.map(f => f.browRaise)); v.ceno = median(fq.map(f => f.browGap)); }
+        }
+      }
+      if (face) {
+        const all = face.frames.filter(f => f.t >= t0 && f.t < t1), bf = all.filter(f => f.bok);
+        if (all.length && bf.length / all.length >= 0.4) {
+          const bm = bf.filter(f => f.bmove != null).map(f => f.bmove); if (bm.length) v.cuerpo = median(bm);
+          const hm = bf.filter(f => f.hmove != null).map(f => f.hmove); if (hm.length >= 2) v.manos = median(hm);
+          const nr = bf.filter(f => f.near != null); if (nr.length) v.automano = nr.filter(f => f.near).length / nr.length * 100;
+          const sh = bf.filter(f => f.shRel != null).map(f => f.shRel); if (sh.length) v.hombros = median(sh);
         }
       }
       if (audio) {
