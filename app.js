@@ -20,8 +20,8 @@ function onFile(e) {
   S.file = f; S.url = URL.createObjectURL(f); vid.srcObject = null; vid.src = S.url; vid.muted = true;
   $('msg').hidden = true; $('go').hidden = false; $('go').disabled = true; $('go').textContent = 'Cargando vídeo…'; e.target.value = '';
 }
-$('fRec').addEventListener('change', onFile);
-$('fUp').addEventListener('change', onFile);
+$('fRec').addEventListener('change', e => { hideYt(); onFile(e); });
+$('fUp').addEventListener('change', e => { hideYt(); onFile(e); });
 vid.addEventListener('loadedmetadata', async () => {
   if (!S.file) return;
   let d = vid.duration;
@@ -87,54 +87,104 @@ const L = { on: false };
 let wake = null;
 async function keepAwake(on) { try { if (on && navigator.wakeLock) wake = await navigator.wakeLock.request('screen'); else if (!on && wake) { await wake.release(); wake = null; } } catch (e) {} }
 function hint(t) { $('liveHint').hidden = !t; $('liveHint').textContent = t || ''; }
-$('live').addEventListener('click', () => { if (L.on) stopLive(); else startLive(); });
+$('live').addEventListener('click', () => { if (L.on) stopLive(); else startLive('cam'); });
+$('ytGo').addEventListener('click', () => { if (L.on) stopLive(); else startLive('tab'); });
 
-async function startLive() {
-  if (S.busy) return;
-  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { hint('Este navegador no da acceso a la cámara. Usa «Grabar con la cámara».'); return; }
-  let stream;
-  try { stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } }, audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } }); }
-  catch (e) { hint(window.claude ? 'Dentro de Claude la cámara en directo está bloqueada: abre la app instalada en el móvil o usa «Grabar con la cámara».' : 'No se pudo abrir la cámara: revisa el permiso de cámara y micrófono en el navegador.'); return; }
+// ---------- YouTube ----------
+const YT_RE = /(?:youtu\.be\/|youtube(?:-nocookie)?\.com\/(?:watch\?(?:.*&)?v=|shorts\/|embed\/|live\/))([\w-]{11})/;
+let ytPlayer = null, ytApi = null;
+function loadYtApi() {
+  if (ytApi) return ytApi;
+  ytApi = new Promise((res, rej) => {
+    if (window.YT && window.YT.Player) return res();
+    window.onYouTubeIframeAPIReady = () => res();
+    const s = document.createElement('script'); s.src = 'https://www.youtube.com/iframe_api'; s.onerror = () => { ytApi = null; rej(); }; document.head.append(s);
+  });
+  return ytApi;
+}
+function hideYt() { $('ytBox').hidden = true; $('ytGo').hidden = true; vid.hidden = false; try { ytPlayer && ytPlayer.pauseVideo(); } catch (e) {} }
+$('ytForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  const m = $('ytUrl').value.trim().match(YT_RE);
+  if (!m) { hint('No reconozco ese enlace de YouTube. Pega uno del tipo youtube.com/watch?v=… o youtu.be/…'); return; }
+  if (window.claude) { hint('YouTube solo funciona en la app instalada (migueldalvarez-coder.github.io/analizador-no-verbal), no dentro de Claude.'); return; }
+  if (L.on || S.busy) return;
   hint('');
-  S.busy = true; L.on = true; L.stream = stream; L.frames = []; L.chunks = []; L.audio = []; L.words = [];
-  $('live').classList.add('on'); $('live').textContent = '■ Detener y analizar'; $('go').disabled = true;
-  $('msg').hidden = true; $('stage').classList.add('mirror');
+  try { await loadYtApi(); } catch (err) { hint('No se pudo cargar YouTube. Revisa la conexión.'); return; }
+  $('msg').hidden = true; vid.hidden = true; $('ytBox').hidden = false; $('go').hidden = true;
+  $('stage').style.aspectRatio = '16/9'; drawOverlay(null);
+  if (ytPlayer) ytPlayer.cueVideoById(m[1]);
+  else ytPlayer = new YT.Player('ytp', { videoId: m[1], playerVars: { playsinline: 1, rel: 0, modestbranding: 1 }, events: { onStateChange: ev => { if (ev.data === 0 && L.on && L.mode === 'tab') stopLive(); } } });
+  $('ytGo').hidden = false;
+  if (!(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia)) hint('En el móvil el navegador no deja capturar YouTube. Graba la pantalla con la grabadora de Android (con sonido) mientras lo reproduces y súbelo con «Subir vídeo». En el ordenador sí funciona directo.');
+});
+
+async function startLive(mode) {
+  if (S.busy) return;
+  const tab = mode === 'tab';
+  let stream;
+  if (tab) {
+    if (!(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia)) { hint('Este navegador no permite capturar la pestaña. En el móvil, graba la pantalla con la grabadora de Android y usa «Subir vídeo».'); return; }
+    hint('Elige «Esta pestaña» y activa «Compartir también el audio de la pestaña».');
+    try { stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 15 }, audio: true, preferCurrentTab: true, selfBrowserSurface: 'include', surfaceSwitching: 'exclude', systemAudio: 'include' }); }
+    catch (e) { hint('No se compartió la pestaña, así que no se puede analizar el vídeo.'); return; }
+    const vt = stream.getVideoTracks()[0];
+    if (window.CropTarget && vt.cropTo) { try { await vt.cropTo(await CropTarget.fromElement($('ytBox'))); } catch (e) {} }
+    vt.addEventListener('ended', () => stopLive());
+    hint(stream.getAudioTracks().length ? '' : 'Sin audio de la pestaña: solo se analizará la cara. Para la voz, vuelve a empezar y marca «Compartir audio».');
+  } else {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { hint('Este navegador no da acceso a la cámara. Usa «Grabar con la cámara».'); return; }
+    try { stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } }, audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } }); }
+    catch (e) { hint(window.claude ? 'Dentro de Claude la cámara en directo está bloqueada: abre la app instalada en el móvil o usa «Grabar con la cámara».' : 'No se pudo abrir la cámara: revisa el permiso de cámara y micrófono en el navegador.'); return; }
+    hint(''); hideYt();
+  }
+  S.busy = true; L.on = true; L.mode = mode; L.stream = stream; L.frames = []; L.chunks = []; L.audio = []; L.words = [];
+  const btn = tab ? $('ytGo') : $('live');
+  btn.classList.add('on'); btn.textContent = '■ Detener y analizar'; $('go').disabled = true;
+  $('msg').hidden = true;
   if (S.url) { URL.revokeObjectURL(S.url); S.url = null; } S.file = null;
-  vid.removeAttribute('src'); vid.srcObject = stream; vid.muted = true; vid.controls = false;
-  await vid.play().catch(() => {});
-  if (!vid.videoWidth) await new Promise(r => vid.addEventListener('loadedmetadata', r, { once: true }));
-  ov.width = vid.videoWidth; ov.height = vid.videoHeight; $('stage').style.aspectRatio = vid.videoWidth + '/' + vid.videoHeight;
+  // fuente de fotogramas: la cámara se ve en el reproductor; la pestaña se procesa en un vídeo oculto
+  const src = tab ? document.createElement('video') : vid;
+  if (!tab) { $('stage').classList.add('mirror'); vid.removeAttribute('src'); vid.controls = false; }
+  src.muted = true; src.playsInline = true; src.srcObject = stream;
+  await src.play().catch(() => {});
+  if (!src.videoWidth) await new Promise(r => src.addEventListener('loadedmetadata', r, { once: true }));
+  if (!tab) { ov.width = src.videoWidth; ov.height = src.videoHeight; $('stage').style.aspectRatio = src.videoWidth + '/' + src.videoHeight; }
   keepAwake(true);
-  const fmReady = getFM().catch(() => null); // se carga mientras empieza la línea base
+  const fmReady = getFM().catch(() => null);
+  if (tab && ytPlayer) { try { ytPlayer.seekTo(0, true); ytPlayer.playVideo(); } catch (e) {} }
   L.t0 = performance.now(); const now = () => (performance.now() - L.t0) / 1000; L.now = now;
-  const AC = window.AudioContext || window.webkitAudioContext; L.ac = new AC();
-  const src = L.ac.createMediaStreamSource(stream), proc = L.ac.createScriptProcessor(4096, 1, 1);
-  proc.onaudioprocess = e => { if (L.on) L.audio.push(new Float32Array(e.inputBuffer.getChannelData(0))); };
-  src.connect(proc); proc.connect(L.ac.destination); L.proc = proc; L.rate = L.ac.sampleRate;
+  if (stream.getAudioTracks().length) {
+    const AC = window.AudioContext || window.webkitAudioContext; L.ac = new AC();
+    const as = L.ac.createMediaStreamSource(stream), proc = L.ac.createScriptProcessor(4096, 1, 1);
+    proc.onaudioprocess = e => { if (L.on) L.audio.push(new Float32Array(e.inputBuffer.getChannelData(0))); };
+    as.connect(proc); proc.connect(L.ac.destination); L.proc = proc; L.rate = L.ac.sampleRate;
+  } else { L.ac = null; L.proc = null; L.rate = 48000; }
   try { L.rec = new MediaRecorder(stream); L.rec.ondataavailable = e => { if (e.data && e.data.size) L.chunks.push(e.data); }; L.rec.start(1000); } catch (e) { L.rec = null; }
-  if (SR) {
+  if (SR && !tab) {
     const r = new SR(); r.lang = 'es-ES'; r.continuous = true; r.interimResults = true; let segT = null;
     r.onresult = e => { for (let i = e.resultIndex; i < e.results.length; i++) { const res = e.results[i]; if (segT == null) segT = Math.max(0, now() - 0.8); if (res.isFinal) { const tx = res[0].transcript.trim(); if (tx) L.words.push({ t: segT, text: tx }); segT = null; } } };
     r.onend = () => { if (L.on) try { r.start(); } catch (e) {} };
     r.onerror = () => {};
     try { r.start(); } catch (e) {}
     L.speech = r;
-  }
+  } else L.speech = null;
   L.timer = setInterval(() => {
     const t = now(), b = +$('base').value || 20; $('rec').hidden = false;
-    $('recTxt').textContent = t < b ? `Línea base: habla con normalidad · ${Math.ceil(b - t)} s` : `Analizando en directo ${fmt(t)} · pulsa Detener al acabar`;
-    if (t > 300) stopLive();
+    $('recTxt').textContent = t < b ? (tab ? `Línea base: primeros ${b} s del vídeo · ${Math.ceil(b - t)} s` : `Línea base: habla con normalidad · ${Math.ceil(b - t)} s`) : `Analizando ${fmt(t)} · ${tab ? 'para al terminar el vídeo' : 'pulsa Detener al acabar'}`;
+    if (t > (tab ? 1800 : 300)) stopLive();
   }, 250);
   const fm = await fmReady;
   if (!fm) hint('No se pudo cargar el modelo facial: se analizará solo la voz.');
   const minDt = coarse ? 1 / 12 : 1 / 15; let last = -1;
   while (L.on && fm) {
     const t = now();
-    if (t - last >= minDt && vid.readyState >= 2) {
+    if (t - last >= minDt && src.readyState >= 2) {
       last = t; lastLm = null;
-      try { await fm.send({ image: vid }); } catch (e) {}
+      try { await fm.send({ image: src }); } catch (e) {}
       if (!L.on) break;
-      if (lastLm) { const f = NV.faceFeatures(lastLm, vid.videoWidth, vid.videoHeight); f.t = t; f.ok = true; L.frames.push(f); } else L.frames.push({ t, ok: false });
+      if (tab) drawOverlay(null);
+      if (lastLm) { const f = NV.faceFeatures(lastLm, src.videoWidth, src.videoHeight); f.t = t; f.ok = true; L.frames.push(f); } else L.frames.push({ t, ok: false });
     } else await new Promise(r => requestAnimationFrame(r));
   }
 }
@@ -142,11 +192,12 @@ async function startLive() {
 async function stopLive() {
   if (!L.on) return;
   L.on = false; clearInterval(L.timer); $('rec').hidden = true;
-  $('live').classList.remove('on'); $('live').textContent = '● Cámara en directo';
+  for (const [b, t] of [['live', '● Cámara en directo'], ['ytGo', '● Analizar este vídeo de YouTube']]) { $(b).classList.remove('on'); $(b).textContent = t; }
   const dur = L.now();
   try { L.speech && L.speech.stop(); } catch (e) {}
   if (L.rec && L.rec.state !== 'inactive') await new Promise(r => { L.rec.onstop = r; try { L.rec.stop(); } catch (e) { r(); } setTimeout(r, 3000); });
-  try { L.proc.disconnect(); } catch (e) {} try { L.ac.close(); } catch (e) {}
+  try { L.proc && L.proc.disconnect(); } catch (e) {} try { L.ac && L.ac.close(); } catch (e) {}
+  if (L.mode === 'tab') { try { ytPlayer && ytPlayer.pauseVideo(); } catch (e) {} hideYt(); }
   L.stream.getTracks().forEach(t => t.stop());
   vid.srcObject = null; $('stage').classList.remove('mirror'); drawOverlay(null);
   try {
@@ -158,6 +209,7 @@ async function stopLive() {
     S.dur = dur; S.notes = [];
     if (S.face && pf.detected < 0.5) S.notes.push(`Cara detectada solo en el ${Math.round(pf.detected * 100)} % del tiempo: mejora luz o encuadre.`);
     if (L.words.length) { $('tx').value = L.words.map(w => `[${fmt(w.t)}] ${w.text}`).join('\n'); $('wordsBox').open = true; save(); }
+    if (L.mode === 'tab' && S.face && S.face.detected < 0.5) S.notes.push('Si el vídeo cambia de plano o enfoca a otras personas, la cara se pierde.');
     if (L.chunks.length) { S.url = URL.createObjectURL(new Blob(L.chunks, { type: L.chunks[0].type || 'video/webm' })); vid.src = S.url; }
     vid.controls = true; S.demo = false; compute();
     $('go').hidden = true;

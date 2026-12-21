@@ -1,5 +1,5 @@
 // Caché para que la app abra al instante y funcione sin conexión
-const V = 'analizador-v2';
+const V = 'analizador-v3';
 const FILES = ['./', 'index.html', 'app.js', 'analysis.js', 'manifest.webmanifest', 'icon-180.png', 'icon-192.png', 'icon-512.png',
   'mp/shim.js', 'mp/bin.js', 'mp/face_mesh.js', 'mp/face_mesh_solution_packed_assets_loader.js',
   'mp/face_mesh_solution_simd_wasm_bin.js', 'mp/face_mesh_solution_simd_wasm_bin.wasm'];
