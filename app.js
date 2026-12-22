@@ -292,6 +292,7 @@ async function startLive() {
     if (t - last >= minDt && src.readyState >= 2) {
       last = t;
       const f = await readFrame(fm, src, t);
+      await new Promise(r => setTimeout(r, 0)); // deja responder a la página (botón Detener) en móviles lentos
       if (!L.on) break;
       L.frames.push(f);
     } else await new Promise(r => requestAnimationFrame(r));
