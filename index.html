@@ -43,6 +43,7 @@ button:disabled{opacity:.45;cursor:default}
 <style>
 .deck{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr);gap:16px;padding-block:16px}
 @media(max-width:860px){.deck{grid-template-columns:minmax(0,1fr)}}
+.deck.wide{grid-template-columns:minmax(0,1fr)}.deck.wide .stage{max-height:68vh}
 .panel{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:14px}
 .stage{position:relative;background:#0b0d0f;border-radius:6px;overflow:hidden;aspect-ratio:3/4;max-height:60vh;width:100%}
 .stage video,.stage canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
@@ -113,6 +114,7 @@ select,input[type=number]{font:16px Inter,sans-serif;min-height:44px;border:1.5p
       <label>Referencia<select id="bmode"><option value="inicio">Primeros segundos</option><option value="todo">Todo el vídeo</option></select></label>
       <label>Línea base (s)<input type="number" id="base" min="5" max="120" step="5" value="20"></label>
       <label>Sensibilidad<select id="thr"><option value="1.5">Alta</option><option value="2" selected>Media</option><option value="2.5">Baja</option></select></label>
+      <label>Velocidad YouTube (ordenador)<select id="speed"><option value="2">x2 (máxima)</option><option value="1.5">x1,5</option><option value="1">x1 (más precisa)</option></select></label>
     </div><button id="ghOff" hidden style="margin-top:8px">Desconectar GitHub</button></details>
   </section>
 

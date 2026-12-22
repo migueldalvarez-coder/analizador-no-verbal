@@ -69,7 +69,7 @@ function getFM() {
 async function readFrame(m, el, t) {
   lastLm = null; lastPose = null;
   try { await m.send({ image: el }); } catch (e) {}
-  const w = el.videoWidth, h = el.videoHeight;
+  const w = el.videoWidth || el.width, h = el.videoHeight || el.height;
   const f = lastLm ? Object.assign(NV.faceFeatures(lastLm, w, h), { ok: true }) : { ok: false };
   f.t = t;
   const b = lastPose ? NV.bodyFeatures(lastPose, w, h) : null; if (b) Object.assign(f, b);
@@ -118,7 +118,7 @@ let wake = null;
 async function keepAwake(on) { try { if (on && navigator.wakeLock) wake = await navigator.wakeLock.request('screen'); else if (!on && wake) { await wake.release(); wake = null; } } catch (e) {} }
 function hint(t) { $('liveHint').hidden = !t; $('liveHint').textContent = t || ''; }
 $('live').addEventListener('click', () => { if (L.on) stopLive(); else startLive('cam'); });
-$('ytGo').addEventListener('click', () => { if (CL.on) return; if (!getTok()) { ytMsg(SETUP); return; } cloudAnalyze(); });
+$('ytGo').addEventListener('click', () => { if (CL.on) return; if (CAN_TAB) { if (L.on) stopLive(); else startTab(); return; } if (!getTok()) { ytMsg(SETUP); return; } cloudAnalyze(); });
 
 // ---------- YouTube ----------
 const YT_RE = /(?:youtu\.be\/|youtube(?:-nocookie)?\.com\/(?:watch\?(?:.*&)?v=|shorts\/|embed\/|live\/))([\w-]{11})/;
@@ -132,7 +132,9 @@ function loadYtApi() {
   });
   return ytApi;
 }
-const CAN_TAB = !!(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia);
+// En el ordenador (Chrome o Edge) se captura la propia pestaña; en el móvil no es posible
+const CAN_TAB = !matchMedia('(pointer: coarse)').matches && !!(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia && window.CropTarget && window.MediaStreamTrackProcessor);
+let ytId = null;
 function ytMsg(html) { $('ytMsg').hidden = !html; $('ytMsg').innerHTML = html || ''; }
 function hideYt() { $('ytBox').hidden = true; $('ytGo').hidden = true; ytMsg(''); vid.hidden = false; try { ytPlayer && ytPlayer.pauseVideo(); } catch (e) {} }
 // ---------- análisis de YouTube en el servidor (GitHub Actions) ----------
@@ -230,48 +232,37 @@ $('ytForm').addEventListener('submit', async e => {
   try { await loadYtApi(); } catch (err) { ytMsg('No se pudo cargar YouTube. Revisa la conexión.'); return; }
   $('msg').hidden = true; vid.hidden = true; $('ytBox').hidden = false; $('go').hidden = true;
   $('stage').style.aspectRatio = '16/9'; drawOverlay(null);
+  ytId = m[1];
   if (ytPlayer) ytPlayer.cueVideoById(m[1]);
-  else ytPlayer = new YT.Player('ytp', { videoId: m[1], playerVars: { playsinline: 1, rel: 0, modestbranding: 1 }, events: { onStateChange: ev => { if (ev.data === 0 && L.on && L.mode === 'tab') stopLive(); } } });
+  else ytPlayer = new YT.Player('ytp', { videoId: m[1], playerVars: { playsinline: 1, rel: 0, modestbranding: 1 }, events: { onStateChange: ev => { if (ev.data === 0 && L.on && L.mode === 'tab' && L.playing) { L.ended = true; stopLive(); } } } });
   $('ytGo').hidden = false;
   $('ytGo').textContent = '● Analizar este vídeo';
   ytMsg('');
 });
 
-async function startLive(mode) {
+async function startLive() {
   if (S.busy) return;
-  const tab = mode === 'tab';
   let stream;
-  if (tab) {
-    if (!CAN_TAB) { ytMsg(MOBILE_STEPS); return; }
-    ytMsg('En la ventana que se abre, elige <b>Esta pestaña</b> y activa <b>Compartir también el audio de la pestaña</b>.');
-    try { stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 15 }, audio: true, preferCurrentTab: true, selfBrowserSurface: 'include', surfaceSwitching: 'exclude', systemAudio: 'include' }); }
-    catch (e) { ytMsg('No se compartió la pestaña, así que no se puede analizar el vídeo. Vuelve a pulsar el botón y elige <b>Esta pestaña</b>.'); return; }
-    const vt = stream.getVideoTracks()[0];
-    if (window.CropTarget && vt.cropTo) { try { await vt.cropTo(await CropTarget.fromElement($('ytBox'))); } catch (e) {} }
-    vt.addEventListener('ended', () => stopLive());
-    ytMsg(stream.getAudioTracks().length ? '' : 'Sin audio de la pestaña: solo se analizarán cara y cuerpo. Para la voz, vuelve a empezar y marca <b>Compartir audio</b>.');
-  } else {
+  {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { hint('Este navegador no da acceso a la cámara. Usa «Grabar con la cámara».'); return; }
     try { stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } }, audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } }); }
     catch (e) { hint(window.claude ? 'Dentro de Claude la cámara en directo está bloqueada: abre la app instalada en el móvil o usa «Grabar con la cámara».' : 'No se pudo abrir la cámara: revisa el permiso de cámara y micrófono en el navegador.'); return; }
     hint(''); S.yt = null; hideYt();
   }
   $('bmode').value = 'inicio';
-  S.busy = true; L.on = true; L.mode = mode; L.stream = stream; L.frames = []; L.chunks = []; L.audio = []; L.words = [];
-  const btn = tab ? $('ytGo') : $('live');
+  S.busy = true; L.on = true; L.mode = 'cam'; L.rate2 = 1; L.stream = stream; L.frames = []; L.chunks = []; L.audio = []; L.words = [];
+  const btn = $('live');
   btn.classList.add('on'); btn.textContent = '■ Detener y analizar'; $('go').disabled = true;
   $('msg').hidden = true;
   if (S.url) { URL.revokeObjectURL(S.url); S.url = null; } S.file = null;
-  // fuente de fotogramas: la cámara se ve en el reproductor; la pestaña se procesa en un vídeo oculto
-  const src = tab ? document.createElement('video') : vid;
-  if (!tab) { $('stage').classList.add('mirror'); vid.removeAttribute('src'); vid.controls = false; }
+  const src = vid;
+  { $('stage').classList.add('mirror'); vid.removeAttribute('src'); vid.controls = false; }
   src.muted = true; src.playsInline = true; src.srcObject = stream;
   await src.play().catch(() => {});
   if (!src.videoWidth) await new Promise(r => src.addEventListener('loadedmetadata', r, { once: true }));
-  if (!tab) { ov.width = src.videoWidth; ov.height = src.videoHeight; $('stage').style.aspectRatio = src.videoWidth + '/' + src.videoHeight; }
+  { ov.width = src.videoWidth; ov.height = src.videoHeight; $('stage').style.aspectRatio = src.videoWidth + '/' + src.videoHeight; }
   keepAwake(true);
   const fmReady = getFM().catch(() => null);
-  if (tab && ytPlayer) { try { ytPlayer.seekTo(0, true); ytPlayer.playVideo(); } catch (e) {} }
   L.t0 = performance.now(); const now = () => (performance.now() - L.t0) / 1000; L.now = now;
   if (stream.getAudioTracks().length) {
     const AC = window.AudioContext || window.webkitAudioContext; L.ac = new AC();
@@ -280,7 +271,7 @@ async function startLive(mode) {
     as.connect(proc); proc.connect(L.ac.destination); L.proc = proc; L.rate = L.ac.sampleRate;
   } else { L.ac = null; L.proc = null; L.rate = 48000; }
   try { L.rec = new MediaRecorder(stream); L.rec.ondataavailable = e => { if (e.data && e.data.size) L.chunks.push(e.data); }; L.rec.start(1000); } catch (e) { L.rec = null; }
-  if (SR && !tab) {
+  if (SR) {
     const r = new SR(); r.lang = 'es-ES'; r.continuous = true; r.interimResults = true; let segT = null;
     r.onresult = e => { for (let i = e.resultIndex; i < e.results.length; i++) { const res = e.results[i]; if (segT == null) segT = Math.max(0, now() - 0.8); if (res.isFinal) { const tx = res[0].transcript.trim(); if (tx) L.words.push({ t: segT, text: tx }); segT = null; } } };
     r.onend = () => { if (L.on) try { r.start(); } catch (e) {} };
@@ -290,8 +281,8 @@ async function startLive(mode) {
   } else L.speech = null;
   L.timer = setInterval(() => {
     const t = now(), b = +$('base').value || 20; $('rec').hidden = false;
-    $('recTxt').textContent = t < b ? (tab ? `Línea base: primeros ${b} s del vídeo · ${Math.ceil(b - t)} s` : `Línea base: habla con normalidad · ${Math.ceil(b - t)} s`) : `Analizando ${fmt(t)} · ${tab ? 'para al terminar el vídeo' : 'pulsa Detener al acabar'}`;
-    if (t > (tab ? 1800 : 300)) stopLive();
+    $('recTxt').textContent = t < b ? `Línea base: habla con normalidad · ${Math.ceil(b - t)} s` : `Analizando ${fmt(t)} · pulsa Detener al acabar`;
+    if (t > 300) stopLive();
   }, 250);
   const fm = await fmReady;
   if (!fm) hint('No se pudo cargar el modelo facial: se analizará solo la voz.');
@@ -302,38 +293,159 @@ async function startLive(mode) {
       last = t;
       const f = await readFrame(fm, src, t);
       if (!L.on) break;
-      if (tab) drawOverlay(null);
       L.frames.push(f);
     } else await new Promise(r => requestAnimationFrame(r));
   }
+}
+
+// ---------- YouTube en el ordenador: captura de la propia pestaña, a x2 y en segundo plano ----------
+// Reloj del vídeo: el reproductor informa del tiempo a saltos; entre avisos se interpola según la velocidad
+function mediaClock(rate) {
+  let m = 0, p = performance.now(), rep = -1; const log = [];
+  L.now = () => {
+    const n = performance.now(), playing = ytPlayer.getPlayerState() === 1, r = ytPlayer.getCurrentTime() || 0;
+    if (playing) m += (n - p) / 1000 * rate;
+    p = n;
+    if (r !== rep) { const d = r - m; m = Math.abs(d) > 0.6 ? r : m + d * 0.1; rep = r; }
+    else if (m - r > 1.5 * rate) m = r + 1.5 * rate; // parado (cargando): no seguir avanzando
+    L.playing = playing; log.push([performance.timeOrigin + n, m, playing]);
+    return m;
+  };
+  // segundo del vídeo que se veía en un instante dado (null si estaba parado)
+  L.at = abs => {
+    let lo = 0, hi = log.length - 1; if (hi < 1 || abs < log[0][0]) return null; if (abs >= log[hi][0]) return log[hi][2] ? log[hi][1] : null;
+    while (hi - lo > 1) { const c = (lo + hi) >> 1; if (log[c][0] <= abs) lo = c; else hi = c; }
+    const A = log[lo], B = log[hi]; if (!A[2] || !B[2]) return null;
+    return A[1] + (B[1] - A[1]) * (abs - A[0]) / ((B[0] - A[0]) || 1);
+  };
+}
+const blobUrl = code => URL.createObjectURL(new Blob([code], { type: 'text/javascript' }));
+
+async function startTab() {
+  if (S.busy || !ytPlayer || !ytPlayer.getPlayerState) return;
+  S.busy = true;
+  const deck = document.querySelector('.deck'), abort = msg => { S.busy = false; deck.classList.remove('wide'); keepAwake(false); $('prog').hidden = true; ytMsg(msg); };
+  deck.classList.add('wide'); // vídeo grande: más detalle de la cara
+  ytMsg('Chrome te pide permiso para ver <b>esta pestaña</b>: deja activado el <b>audio</b> y acepta.');
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 30 }, audio: { suppressLocalAudioPlayback: true, echoCancellation: false, noiseSuppression: false, autoGainControl: false }, preferCurrentTab: true, selfBrowserSurface: 'include', surfaceSwitching: 'exclude' });
+  } catch (e) { return abort('No se compartió la pestaña, así que no se puede analizar. Pulsa otra vez el botón y acepta el permiso.'); }
+  const vt = stream.getVideoTracks()[0], end = () => stream.getTracks().forEach(t => t.stop());
+  try { await vt.cropTo(await CropTarget.fromElement($('ytBox'))); }
+  catch (e) { end(); return abort('Has compartido otra ventana. Pulsa otra vez el botón y elige <b>esta pestaña</b>.'); }
+  const hasAudio = stream.getAudioTracks().length > 0;
+  prog(0, 'Cargando el modelo de cara y cuerpo (la primera vez tarda)…');
+  let fm; try { fm = await getFM(); fm.setOptions({ modelComplexity: 0 }); const c0 = document.createElement('canvas'); c0.width = 640; c0.height = 360; c0.getContext('2d').fillRect(0, 0, 640, 360); await fm.send({ image: c0 }); /* precalentar antes de arrancar el vídeo */ } catch (e) { end(); return abort('No se pudo cargar el modelo de cara y cuerpo. Revisa la conexión e inténtalo de nuevo.'); }
+  if (vt.readyState === 'ended') return abort('Se dejó de compartir la pestaña.');
+  keepAwake(true); $('bmode').value = 'todo'; $('tx').value = '';
+  if (S.url) { URL.revokeObjectURL(S.url); S.url = null; } S.file = null;
+  Object.assign(L, { mode: 'tab', stream, frames: [], chunks: [], audio: [], words: [], speech: null, rec: null, proc: null, ac: null, rate: 16000, playing: false, ended: false });
+  // arranca el vídeo y fija la velocidad (YouTube permite como máximo x2)
+  const want = +$('speed').value || 2;
+  ytPlayer.seekTo(0, true); ytPlayer.playVideo(); ytPlayer.setPlaybackRate(want);
+  for (let k = 0; k < 100 && !(ytPlayer.getPlayerState() === 1 && ytPlayer.getPlaybackRate() === want); k++) { await sleep(100); if (k % 10 === 9) ytPlayer.setPlaybackRate(want); }
+  if (ytPlayer.getPlayerState() !== 1) { end(); return abort('El vídeo no ha arrancado. Dale al play una vez en el reproductor y vuelve a pulsar el botón.'); }
+  const rate = L.rate2 = ytPlayer.getPlaybackRate() || 1, dur = ytPlayer.getDuration() || 0;
+  mediaClock(rate); L.on = true; L.now(); L.t0 = performance.now();
+  vt.addEventListener('ended', () => stopLive());
+  $('ytGo').classList.add('on'); $('ytGo').textContent = '■ Detener y analizar';
+  ytMsg((hasAudio ? '' : '<b>Sin audio:</b> solo se analizarán cara y cuerpo. Para la voz, detén y vuelve a empezar con el audio activado.<br>') + 'Puedes cambiar de pestaña o de programa y seguir trabajando. No cierres esta pestaña ni muevas el vídeo fuera de la vista.');
+  if (hasAudio) {
+    L.ac = new AudioContext({ sampleRate: 16000 });
+    const url = blobUrl(`registerProcessor('cap', class extends AudioWorkletProcessor { constructor() { super(); this.b = new Float32Array(3200); this.n = 0; } process(i) { const c = i[0], k = c.length; for (let j = 0; j < 128; j++) { let s = 0; for (let q = 0; q < k; q++) s += c[q][j]; this.b[this.n++] = k ? s / k : 0; if (this.n === 3200) { this.port.postMessage({ b: this.b, t: currentTime + (j + 1) / sampleRate }); this.b = new Float32Array(3200); this.n = 0; } } return true; } });`);
+    await L.ac.audioWorklet.addModule(url); URL.revokeObjectURL(url);
+    const node = new AudioWorkletNode(L.ac, 'cap'); let off = 0; L.proc = node;
+    node.port.onmessage = ({ data }) => { if (L.on) L.audio.push({ b: data.b, p: off + data.t * 1000 }); };
+    await L.ac.resume(); off = performance.timeOrigin + performance.now() - L.ac.currentTime * 1000;
+    L.ac.createMediaStreamSource(stream).connect(node); node.connect(L.ac.destination);
+  }
+  // Un worker lee la captura y guarda 12 fotogramas por segundo de vídeo; así no se pierde ninguno aunque el análisis vaya más lento
+  const stream2 = new MediaStreamTrackProcessor({ track: vt }).readable, queue = [], recent = []; let captured = 0;
+  const wurl = blobUrl(`let last = -1e9; setInterval(() => postMessage(0), 20);
+    onmessage = async ({ data }) => { const rd = data.s.getReader(), cv = new OffscreenCanvas(2, 2), cx = cv.getContext('2d');
+      for (;;) { const { value: f, done } = await rd.read(); if (done) break; const p = performance.timeOrigin + performance.now();
+        if (p - last < data.gap) { f.close(); continue; } last = p;
+        const k = Math.min(1, 854 / f.displayWidth); cv.width = Math.round(f.displayWidth * k); cv.height = Math.round(f.displayHeight * k);
+        cx.drawImage(f, 0, 0, cv.width, cv.height); f.close(); postMessage({ p, b: await cv.convertToBlob({ type: 'image/jpeg', quality: 0.85 }) }); } };`);
+  const w = new Worker(wurl); let wakeTick = null, shown = 0, logged = 0;
+  w.postMessage({ s: stream2, gap: 1000 / 12 / rate - 8 }, [stream2]);
+  w.onmessage = ({ data }) => {
+    if (data) { if (L.on) { queue.push(data); captured++; recent.push(data.p); while (recent[0] < data.p - 1500) recent.shift(); } }
+    if (wakeTick) { const f = wakeTick; wakeTick = null; f(); }
+    const n = performance.now(); if (!L.on) return;
+    if (n - logged > 60) { logged = n; L.now(); }
+    if (n - shown < 500) return; shown = n;
+    const t = L.now(), left = Math.max(0, dur - t) / rate;
+    if (ytPlayer.getPlaybackRate() !== rate) ytPlayer.setPlaybackRate(rate);
+    const pc = dur ? Math.min(99, Math.round(t / dur * 100)) : 0;
+    prog(pc / 100, L.playing ? `Viendo el vídeo a x${rate} · ${fmt(t)} de ${fmt(dur)} · quedan ${fmt(left)}` : 'Vídeo parado: dale al play para continuar');
+    document.title = pc + ' % · Analizador';
+    if (dur && t >= dur - 0.2) { L.ended = true; stopLive(); }
+    else if (n - L.t0 > 5400e3) stopLive();
+  };
+  const cv = document.createElement('canvas'), cx = cv.getContext('2d');
+  L.done = (async () => {
+    while (L.on || queue.length) {
+      // si la captura va justa de fotogramas, el modelo espera a que termine el vídeo para no quitarle potencia
+      if (!queue.length || (L.on && recent.length < 1.5 * 12 * rate * 0.75)) { await new Promise(r => { wakeTick = r; }); continue; }
+      const { p, b } = queue.shift(); if (L.on) L.now();
+      const t = L.at(p); if (t == null) continue; // vídeo parado o anuncio
+      const im = await createImageBitmap(b); cv.width = im.width; cv.height = im.height; cx.drawImage(im, 0, 0); im.close();
+      L.frames.push(await readFrame(fm, cv, t)); drawOverlay(null);
+      if (!L.on && L.frames.length % 5 === 0) { const q = 1 - queue.length / captured; prog(q, `Terminando de analizar cara y cuerpo… ${Math.round(q * 100)} %`); document.title = Math.round(q * 100) + ' % · Analizador'; }
+      if (L.frames.length % 5 === 0) await new Promise(r => { wakeTick = r; }); // deja respirar a la página
+    }
+    w.terminate(); URL.revokeObjectURL(wurl);
+  })();
+}
+
+// Coloca los trozos de audio en su sitio del vídeo (salta lo que sonó en pausas o cargas)
+function joinAudio(chunks, dur, rate, sr) {
+  const out = new Float32Array(Math.ceil(dur / rate * sr) + sr); let cur = 0;
+  for (const { b, p } of chunks) {
+    const end = L.at(p); if (end == null) continue;
+    const pos = Math.max(0, Math.round(end / rate * sr) - b.length); if (Math.abs(pos - cur) > 0.25 * sr) cur = pos;
+    if (cur + b.length <= out.length) out.set(b, cur); cur += b.length;
+  }
+  return out;
 }
 
 async function stopLive() {
   if (!L.on) return;
   L.on = false; clearInterval(L.timer); $('rec').hidden = true;
   for (const [b, t] of [['live', '● Cámara en directo'], ['ytGo', '● Analizar este vídeo']]) { $(b).classList.remove('on'); $(b).textContent = t; }
-  const dur = L.now();
+  const tab = L.mode === 'tab', dur = tab && L.ended ? ytPlayer.getDuration() : L.now();
   try { L.speech && L.speech.stop(); } catch (e) {}
   if (L.rec && L.rec.state !== 'inactive') await new Promise(r => { L.rec.onstop = r; try { L.rec.stop(); } catch (e) { r(); } setTimeout(r, 3000); });
   try { L.proc && L.proc.disconnect(); } catch (e) {} try { L.ac && L.ac.close(); } catch (e) {}
-  if (L.mode === 'tab') { try { ytPlayer && ytPlayer.pauseVideo(); } catch (e) {} hideYt(); }
+  if (tab) { try { ytPlayer.pauseVideo(); ytPlayer.setPlaybackRate(1); } catch (e) {} document.querySelector('.deck').classList.remove('wide'); ytMsg(''); }
   L.stream.getTracks().forEach(t => t.stop());
   vid.srcObject = null; $('stage').classList.remove('mirror'); drawOverlay(null);
   try {
+    if (tab) { $('ytGo').disabled = true; await L.done; }
     prog(0.05, 'Analizando la voz…');
-    const n = L.audio.reduce((s, x) => s + x.length, 0), mono = new Float32Array(n); let o = 0;
-    for (const x of L.audio) { mono.set(x, o); o += x.length; }
-    S.audio = n > L.rate ? await NV.analyzeAudio(mono, L.rate, p => prog(0.05 + 0.9 * p, 'Analizando la voz…')) : null;
+    let mono, n;
+    if (tab) { mono = joinAudio(L.audio, dur, L.rate2, L.rate); n = L.audio.length ? mono.length : 0; L.frames = L.frames.filter((f, i, q) => !i || f.t > q[i - 1].t); }
+    else { n = L.audio.reduce((s, x) => s + x.length, 0); mono = new Float32Array(n); let o = 0; for (const x of L.audio) { mono.set(x, o); o += x.length; } }
+    L.audio = [];
+    S.audio = n > L.rate ? await NV.analyzeAudio(mono, L.rate, p => prog(0.05 + 0.9 * p, 'Analizando la voz…'), L.rate2) : null;
     const pf = NV.processFace(L.frames); S.face = L.frames.length ? { frames: L.frames, ...pf } : null;
     S.dur = dur; S.notes = [];
     if (S.face && pf.detected < 0.5 && pf.body < 0.5) S.notes.push(`Cara detectada en el ${Math.round(pf.detected * 100)} % y cuerpo en el ${Math.round(pf.body * 100)} % del tiempo: mejora luz o encuadre.`);
     if (L.words.length) { $('tx').value = L.words.map(w => `[${fmt(w.t)}] ${w.text}`).join('\n'); $('wordsBox').open = true; save(); }
-    if (L.mode === 'tab' && S.face && S.face.detected < 0.5) S.notes.push('Si el vídeo cambia de plano o enfoca a otras personas, la cara se pierde.');
+    if (tab) {
+      S.yt = ytId;
+      if (S.face && S.face.detected < 0.5) S.notes.push('Si el vídeo cambia de plano o enfoca a otras personas, la cara se pierde.');
+      const v = L.frames.length / Math.max(1, dur); if (v < 7) S.notes.push(`Solo se han podido leer ${v.toFixed(1)} fotogramas por segundo de vídeo: parpadeo y microgestos son poco fiables. Prueba con velocidad x1 en Ajustes.`);
+      if (!S.audio) S.notes.push('Sin audio: no se ha analizado la voz.');
+    }
     if (L.chunks.length) { S.url = URL.createObjectURL(new Blob(L.chunks, { type: L.chunks[0].type || 'video/webm' })); vid.src = S.url; }
     vid.controls = true; S.demo = false; compute();
+    if (tab) document.title = `✔ ${$('nAl').textContent} alarmas · Analizador`;
     $('go').hidden = true;
     $('secList').scrollIntoView({ behavior: 'smooth', block: 'start' });
-  } finally { S.busy = false; keepAwake(false); $('prog').hidden = true; }
+  } finally { S.busy = false; $('ytGo').disabled = false; keepAwake(false); $('prog').hidden = true; }
 }
 
 // ---------- análisis ----------
@@ -441,7 +553,7 @@ function tech(m) { return `Desviación conjunta ${(m.sig || 0).toFixed(1)}σ · 
 $('showAll').addEventListener('change', renderList);
 $('list').addEventListener('click', e => {
   const b = e.target.closest('button[data-t]'); if (!b) return;
-  if (S.yt && ytPlayer) { $('msg').hidden = true; vid.hidden = true; $('ytBox').hidden = false; try { ytPlayer.seekTo(Math.max(0, +b.dataset.t - 0.5), true); ytPlayer.playVideo(); } catch (err) {} $('stage').scrollIntoView({ behavior: 'smooth', block: 'center' }); return; }
+  if (S.yt && ytPlayer) { if (ytId !== S.yt) { ytId = S.yt; ytPlayer.loadVideoById(S.yt, Math.max(0, +b.dataset.t - 0.5)); } $('msg').hidden = true; vid.hidden = true; $('ytBox').hidden = false; try { ytPlayer.seekTo(Math.max(0, +b.dataset.t - 0.5), true); ytPlayer.playVideo(); } catch (err) {} $('stage').scrollIntoView({ behavior: 'smooth', block: 'center' }); return; }
   vid.currentTime = Math.max(0, +b.dataset.t - 0.5); vid.muted = false;
   $('stage').scrollIntoView({ behavior: 'smooth', block: 'center' }); const p = vid.play(); if (p && p.catch) p.catch(() => {});
 });
@@ -487,9 +599,10 @@ $('copy').addEventListener('click', () => {
 });
 
 // ---------- estado ----------
-function save() { try { window.claude?.hot?.snapshot?.(() => ({ tx: $('tx').value, base: $('base').value, thr: $('thr').value, bmode: $('bmode').value })); } catch (e) {} }
-function start(d) { d = d || {}; if (d.tx) { $('tx').value = d.tx; $('wordsBox').open = true; } if (d.base) $('base').value = d.base; if (d.thr) $('thr').value = d.thr; if (d.bmode) $('bmode').value = d.bmode; compute(); save(); }
+function save() { try { window.claude?.hot?.snapshot?.(() => ({ tx: $('tx').value, base: $('base').value, thr: $('thr').value, bmode: $('bmode').value, speed: $('speed').value })); } catch (e) {} }
+function start(d) { d = d || {}; if (d.tx) { $('tx').value = d.tx; $('wordsBox').open = true; } if (d.base) $('base').value = d.base; if (d.thr) $('thr').value = d.thr; if (d.bmode) $('bmode').value = d.bmode; if (d.speed) $('speed').value = d.speed; compute(); save(); }
 $('ghOff').hidden = !getTok();
+addEventListener('focus', () => { if (!L.on) document.title = 'Analizador no verbal'; });
 window.claude?.hot?.ready ? window.claude.hot.ready(start) : start(window.claude?.hot?.data ?? {});
 if ('serviceWorker' in navigator && !window.claude) {
   const had = !!navigator.serviceWorker.controller; let reloaded = false;

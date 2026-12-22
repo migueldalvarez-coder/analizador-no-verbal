@@ -100,17 +100,17 @@
 
   // ---------- VOZ ----------
   // samples: Float32Array mono; sr: frecuencia de muestreo
-  NV.analyzeAudio = async function (samples, sr, onProgress) {
+  NV.analyzeAudio = async function (samples, sr, onProgress, rate = 1) { // rate: velocidad a la que sonaba el vídeo; los tiempos salen en segundos del vídeo
     const k = Math.max(1, Math.round(sr / 16000));
     const n = Math.floor(samples.length / k), x = new Float32Array(n);
     for (let i = 0; i < n; i++) { let s = 0; for (let j = 0; j < k; j++) s += samples[i * k + j]; x[i] = s / k; }
-    const fs = sr / k, N = Math.round(0.04 * fs), hop = Math.round(0.02 * fs);
+    const fs = sr / k, N = Math.round(0.04 * fs), hop = Math.round(0.02 * fs / rate);
     const tauMin = Math.floor(fs / 400), tauMax = Math.ceil(fs / 70);
     const frames = Math.max(0, Math.floor((n - N - tauMax) / hop));
     const db = new Float32Array(frames), f0 = new Float32Array(frames), times = new Float32Array(frames);
     for (let i = 0; i < frames; i++) {
       let s = 0; const o = i * hop; for (let j = 0; j < N; j++) s += x[o + j] * x[o + j];
-      db[i] = 10 * Math.log10(s / N + 1e-12); times[i] = (o + N / 2) / fs;
+      db[i] = 10 * Math.log10(s / N + 1e-12); times[i] = (o + N / 2) / fs * rate;
     }
     const dbs = Array.from(db), floor = pct(dbs, 0.1), peak = pct(dbs, 0.95);
     const thr = Math.max(floor + 6, floor + 0.35 * (peak - floor));
@@ -145,13 +145,13 @@
       let s0 = null;
       for (let i = first; i <= last; i++) {
         if (!speech[i] && s0 === null) s0 = i;
-        if (speech[i] && s0 !== null) { const d = (i - s0) * hop / fs; if (d >= 0.35) pauses.push([times[s0], times[i]]); s0 = null; }
+        if (speech[i] && s0 !== null) { const d = (i - s0) * hop / fs * rate; if (d >= 0.35) pauses.push([times[s0], times[i]]); s0 = null; }
       }
     }
     // sílabas: picos de energía en tramos de voz
     const sm = new Float32Array(frames);
     for (let i = 0; i < frames; i++) { let s = 0, c = 0; for (let j = i - 2; j <= i + 2; j++) if (j >= 0 && j < frames) { s += db[j]; c++; } sm[i] = s / c; }
-    const syl = []; const gap = Math.round(0.1 * fs / hop);
+    const syl = []; const gap = Math.round(0.1 * fs / hop / rate);
     for (let i = gap; i < frames - gap; i++) {
       if (!speech[i] || !f0f[i]) continue;
       let isMax = true, lo = Infinity;
@@ -159,7 +159,7 @@
       if (isMax && sm[i] - lo > 2 && (!syl.length || times[i] - syl[syl.length - 1] > 0.1)) syl.push(times[i]);
     }
     if (onProgress) onProgress(1);
-    return { times, db, f0: f0f, speech, pauses, syl, hop: hop / fs, floor, thr, duration: n / fs, speechFrac: frames ? speech.reduce((a, b) => a + b, 0) / frames : 0 };
+    return { times, db, f0: f0f, speech, pauses, syl, hop: hop / fs * rate, floor, thr, duration: n / fs * rate, speechFrac: frames ? speech.reduce((a, b) => a + b, 0) / frames : 0 };
   };
 
   // ---------- TEXTO ----------
